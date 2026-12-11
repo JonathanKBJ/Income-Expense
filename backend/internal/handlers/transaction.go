@@ -23,13 +23,15 @@ import (
 
 // TransactionHandler handles HTTP requests for transaction operations.
 type TransactionHandler struct {
-	repo         *repository.TransactionRepository
-	groupRepo    *repository.GroupRepository
-	activityRepo *repository.ActivityLogRepository
-	telegramRepo *repository.TelegramRepository
-	creditRepo   *repository.CreditRepository
-	loanRepo     *repository.LoanRepository
-	botToken     string
+	repo           *repository.TransactionRepository
+	groupRepo      *repository.GroupRepository
+	activityRepo   *repository.ActivityLogRepository
+	telegramRepo   *repository.TelegramRepository
+	creditRepo     *repository.CreditRepository
+	loanRepo       *repository.LoanRepository
+	botToken       string
+	cloneMonthFn   func(ctx context.Context, actor *models.ActorContext, req models.CloneMonthRequest) (*models.CloneMonthResult, error)
+	batchUpdateFn  func(ctx context.Context, actor *models.ActorContext, req models.BatchUpdateTransactionsRequest) (*models.BatchUpdateTransactionsResult, error)
 }
 
 // NewTransactionHandler creates a new handler with the given repositories.
@@ -43,6 +45,16 @@ func NewTransactionHandler(
 		groupRepo:    groupRepo,
 		activityRepo: activityRepo,
 	}
+}
+
+// WithMCPOps attaches shared CloneMonth and BatchUpdate operations for HTTP endpoints.
+func (h *TransactionHandler) WithMCPOps(
+	cloneFn func(ctx context.Context, actor *models.ActorContext, req models.CloneMonthRequest) (*models.CloneMonthResult, error),
+	batchUpdateFn func(ctx context.Context, actor *models.ActorContext, req models.BatchUpdateTransactionsRequest) (*models.BatchUpdateTransactionsResult, error),
+) *TransactionHandler {
+	h.cloneMonthFn = cloneFn
+	h.batchUpdateFn = batchUpdateFn
+	return h
 }
 
 // WithTelegram attaches telegram repository and bot token for group notifications.
@@ -972,6 +984,78 @@ func (h *TransactionHandler) ApplySyncDues(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, models.ApplySyncDuesResponse{
 		UpdatedCount: len(req.Updates),
 	})
+}
+
+// CloneMonth handles POST /api/transactions/clone
+func (h *TransactionHandler) CloneMonth(w http.ResponseWriter, r *http.Request) {
+	if h.cloneMonthFn == nil {
+		writeError(w, http.StatusServiceUnavailable, "clone month service unavailable")
+		return
+	}
+	userID := middleware.GetUserID(r.Context())
+	groupID := middleware.GetGroupID(r.Context())
+	groupRole := models.GroupRole(middleware.GetGroupRole(r.Context()))
+	if userID == "" || groupID == "" {
+		writeError(w, http.StatusForbidden, "group identification required")
+		return
+	}
+
+	var req models.CloneMonthRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+
+	actor := &models.ActorContext{
+		UserID:    userID,
+		GroupID:   groupID,
+		GroupRole: groupRole,
+		Source:    "jwt",
+	}
+	res, err := h.cloneMonthFn(r.Context(), actor, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	status := http.StatusCreated
+	if req.DryRun {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, res)
+}
+
+// BatchUpdate handles PATCH /api/transactions/batch
+func (h *TransactionHandler) BatchUpdate(w http.ResponseWriter, r *http.Request) {
+	if h.batchUpdateFn == nil {
+		writeError(w, http.StatusServiceUnavailable, "batch update service unavailable")
+		return
+	}
+	userID := middleware.GetUserID(r.Context())
+	groupID := middleware.GetGroupID(r.Context())
+	groupRole := models.GroupRole(middleware.GetGroupRole(r.Context()))
+	if userID == "" || groupID == "" {
+		writeError(w, http.StatusForbidden, "group identification required")
+		return
+	}
+
+	var req models.BatchUpdateTransactionsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+
+	actor := &models.ActorContext{
+		UserID:    userID,
+		GroupID:   groupID,
+		GroupRole: groupRole,
+		Source:    "jwt",
+	}
+	res, err := h.batchUpdateFn(r.Context(), actor, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // --- Response helpers ---

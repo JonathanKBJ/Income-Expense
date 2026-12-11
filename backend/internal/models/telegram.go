@@ -60,10 +60,15 @@ type TelegramPendingBillsResponse struct {
 
 // TelegramPayBillRequest is sent by Cloudflare Worker to mark a pending bill as PAID with receipt image.
 type TelegramPayBillRequest struct {
-	TransactionID  string  `json:"transactionId"`
-	PaidAmount     float64 `json:"paidAmount"`
-	ReceiptImage   string  `json:"receiptImage"` // Base64
-	TelegramUserID string  `json:"telegramUserId"`
+	TransactionID      string  `json:"transactionId"`
+	PaidAmount         float64 `json:"paidAmount"`
+	ReceiptImage       string  `json:"receiptImage"` // Base64
+	TelegramUserID     string  `json:"telegramUserId"`
+	TelegramChatID     string  `json:"telegramChatId,omitempty"`
+	AdjustAmountToPaid bool    `json:"adjustAmountToPaid,omitempty"`
+	PayeeName          string  `json:"payeeName,omitempty"`
+	BankName           string  `json:"bankName,omitempty"`
+	SlipRefNo          string  `json:"slipRefNo,omitempty"`
 }
 
 // TelegramCreateTransactionRequest is sent by Cloudflare Worker to create a new transaction directly.
@@ -77,6 +82,7 @@ type TelegramCreateTransactionRequest struct {
 	Date           string  `json:"date"`
 	ReceiptImage   string  `json:"receiptImage,omitempty"` // Base64
 	Status         string  `json:"status,omitempty"`       // PENDING or PAID
+	SlipRefNo      string  `json:"slipRefNo,omitempty"`
 }
 
 // TelegramStatusResponse indicates whether the user and/or group is linked to Telegram.

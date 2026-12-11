@@ -13,6 +13,8 @@ import (
 	"expense-tracker/internal/config"
 	"expense-tracker/internal/database"
 	"expense-tracker/internal/handlers"
+	"expense-tracker/internal/mcp"
+	"expense-tracker/internal/models"
 	"expense-tracker/internal/repository"
 	"expense-tracker/internal/router"
 	"expense-tracker/internal/service"
@@ -72,13 +74,40 @@ func main() {
 	catHandler := handlers.NewCategoryHandler(catRepo, groupRepo, activityRepo)
 
 	groupHandler := handlers.NewGroupHandler(groupRepo, activityRepo, inviteRepo, userRepo, authService)
-	httpRouter := router.New(authService, authHandler, adminHandler, txHandler, catHandler, groupHandler, loanHandler, creditHandler, telegramHandler)
+
+	mcpRepo := repository.NewMCPRepository(db.DB)
+	mcpOps := mcp.NewOpsService(txRepo, catRepo, groupRepo, creditRepo, loanRepo, telegramRepo, mcpRepo, activityRepo)
+	mcpAuth := mcp.NewAuthenticator(mcpRepo, authService, cfg.TelegramBotSecret)
+	mcpServer := mcp.NewServer(mcpAuth, mcpOps)
+
+	telegramHandler.WithMCP(mcpRepo, func(ctx context.Context, req models.TelegramPayBillRequest) (*models.Transaction, error) {
+		actor, err := mcpRepo.ResolveTelegramActor(ctx, req.TelegramUserID, req.TelegramChatID)
+		if err != nil {
+			return nil, err
+		}
+		if actor.GroupRole == models.RoleViewer {
+			return nil, fmt.Errorf("insufficient group permissions (EDITOR required)")
+		}
+		return mcpOps.PayPendingBillWithSync(ctx, actor, req)
+	}).WithDailyDigestHook(func(ctx context.Context, refDate string, dryRun bool) (interface{}, error) {
+		bkk := time.FixedZone("Asia/Bangkok", 7*60*60)
+		ref := time.Now().In(bkk)
+		if refDate != "" {
+			if parsed, err := time.ParseInLocation("2006-01-02", refDate, bkk); err == nil {
+				ref = parsed
+			}
+		}
+		return mcpOps.RunDailyDigestCron(ctx, cfg.TelegramBotToken, ref, dryRun)
+	})
+	txHandler.WithMCPOps(mcpOps.CloneMonth, mcpOps.BatchUpdateTransactions)
+
+	httpRouter := router.New(authService, authHandler, adminHandler, txHandler, catHandler, groupHandler, loanHandler, creditHandler, telegramHandler, mcpServer)
 	// Configure HTTP server
 	srv := &http.Server{
 		Addr:         fmt.Sprintf(":%s", cfg.ServerPort),
 		Handler:      httpRouter,
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 

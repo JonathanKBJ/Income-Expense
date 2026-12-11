@@ -184,6 +184,27 @@ export interface TranslationKeys {
     cycleCutoffDayDesc: string;
     cycleCutoffDaySuffix: string;
     cycleCutoffUpdated: string;
+    mcpTitle: string;
+    mcpSubtitle: string;
+    mcpEndpointLabel: string;
+    mcpEndpointCopied: string;
+    mcpTokenNamePlaceholder: string;
+    mcpCreateTokenBtn: string;
+    mcpTokenCreatedTitle: string;
+    mcpTokenCreatedWarning: string;
+    mcpTokenCopied: string;
+    mcpCopyToken: string;
+    mcpActiveTag: string;
+    mcpRevokedTag: string;
+    mcpRevokeBtn: string;
+    mcpRevokeConfirm: string;
+    mcpRevokedSuccess: string;
+    mcpNoTokens: string;
+    mcpLastUsed: string;
+    mcpNeverUsed: string;
+    mcpGuideTitle: string;
+    mcpGuideText: string;
+    mcpTokenNameCol: string;
   };
   loansPage: {
     title: string;
@@ -612,6 +633,27 @@ export const translations: Record<Language, TranslationKeys> = {
       cycleCutoffDayDesc: "Transactions dated on or after this day default to the next month's billing cycle (e.g. salary day on 25th).",
       cycleCutoffDaySuffix: "th of month",
       cycleCutoffUpdated: "Billing cutoff day updated",
+      mcpTitle: "MCP Server Access (ChatGPT / Claude / Antigravity)",
+      mcpSubtitle: "Connect external AI assistants directly to your group's financial tools via Streamable HTTP MCP.",
+      mcpEndpointLabel: "MCP Endpoint URL",
+      mcpEndpointCopied: "MCP Endpoint URL copied",
+      mcpTokenNamePlaceholder: "Token label (e.g. ChatGPT Business)",
+      mcpCreateTokenBtn: "Create Token",
+      mcpTokenCreatedTitle: "New MCP Personal Access Token",
+      mcpTokenCreatedWarning: "Copy this token now — for security, it will not be shown again.",
+      mcpTokenCopied: "MCP token copied",
+      mcpCopyToken: "Copy Token",
+      mcpActiveTag: "Active",
+      mcpRevokedTag: "Revoked",
+      mcpRevokeBtn: "Revoke",
+      mcpRevokeConfirm: "Revoke this token? Any client using it will lose access immediately.",
+      mcpRevokedSuccess: "MCP token revoked",
+      mcpNoTokens: "No MCP tokens yet.",
+      mcpLastUsed: "Last used",
+      mcpNeverUsed: "Never used",
+      mcpGuideTitle: "Quick Setup",
+      mcpGuideText: "Paste the MCP Endpoint URL and pass Authorization: Bearer <token> in your Custom MCP Connector (ChatGPT Business, Claude, Antigravity, or Cursor).",
+      mcpTokenNameCol: "Name",
     },
     loansPage: {
       title: "Loans & Debts",
@@ -1041,6 +1083,27 @@ export const translations: Record<Language, TranslationKeys> = {
       cycleCutoffDayDesc: "รายการที่ลงวันที่ตั้งแต่วันนี้เป็นต้นไป ระบบจะแนะนำรอบเดือนเป็นเดือนถัดไปให้อัตโนมัติ (เช่น วันเงินเดือนออก วันที่ 25)",
       cycleCutoffDaySuffix: "ของเดือน",
       cycleCutoffUpdated: "อัปเดตวันตัดรอบบัญชีแล้ว",
+      mcpTitle: "เชื่อมต่อ MCP Server (ChatGPT / Claude / Antigravity)",
+      mcpSubtitle: "สร้าง Personal Access Token เพื่อเชื่อมต่อ AI ภายนอกเข้ากับข้อมูลการเงินของกลุ่มผ่าน Streamable HTTP MCP",
+      mcpEndpointLabel: "ลิงก์ MCP Endpoint",
+      mcpEndpointCopied: "คัดลอกลิงก์ MCP Endpoint แล้ว",
+      mcpTokenNamePlaceholder: "ตั้งชื่อ Token (เช่น ChatGPT Business)",
+      mcpCreateTokenBtn: "สร้าง Token",
+      mcpTokenCreatedTitle: "สร้าง MCP Token สำเร็จ",
+      mcpTokenCreatedWarning: "กรุณาคัดลอก Token นี้เก็บไว้ทันที ระบบจะไม่แสดงรหัสเต็มซ้ำอีก",
+      mcpTokenCopied: "คัดลอก MCP Token แล้ว",
+      mcpCopyToken: "คัดลอก Token",
+      mcpActiveTag: "ใช้งานอยู่",
+      mcpRevokedTag: "ยกเลิกแล้ว",
+      mcpRevokeBtn: "เพิกถอน",
+      mcpRevokeConfirm: "ต้องการเพิกถอน Token นี้หรือไม่? Client ที่ใช้งานอยู่จะเชื่อมต่อไม่ได้ทันที",
+      mcpRevokedSuccess: "เพิกถอน MCP Token เรียบร้อยแล้ว",
+      mcpNoTokens: "ยังไม่มี MCP Token ในกลุ่มนี้",
+      mcpLastUsed: "ใช้งานล่าสุด",
+      mcpNeverUsed: "ยังไม่เคยใช้งาน",
+      mcpGuideTitle: "วิธีเชื่อมต่อ",
+      mcpGuideText: "นำ MCP Endpoint URL ด้านบนไปใส่ใน Custom MCP Connector (ChatGPT Business, Claude, Antigravity หรือ Cursor) พร้อม Header: Authorization: Bearer <token>",
+      mcpTokenNameCol: "ชื่อ Token",
     },
     loansPage: {
       title: "เงินกู้และหนี้สิน",
