@@ -347,6 +347,101 @@ CREATE TRIGGER IF NOT EXISTS credit_reconciliations_no_delete
 BEFORE DELETE ON credit_balance_reconciliations BEGIN SELECT RAISE(ABORT, 'credit reconciliation audit is immutable'); END;
 `
 
+const createPayeeAliasesTable = `
+CREATE TABLE IF NOT EXISTS payee_aliases (
+    id                 TEXT PRIMARY KEY,
+    group_id           TEXT NOT NULL,
+    normalized_payee   TEXT NOT NULL,
+    raw_payee          TEXT NOT NULL,
+    bank_name          TEXT NOT NULL DEFAULT '',
+    target_description TEXT NOT NULL,
+    target_category    TEXT NOT NULL DEFAULT '',
+    credit_account_id  TEXT,
+    loan_id            TEXT,
+    hit_count          INTEGER NOT NULL DEFAULT 1,
+    last_used_at       TEXT NOT NULL,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    UNIQUE(group_id, normalized_payee),
+    FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
+);
+`
+
+const createPayeeAliasesIndex = `
+CREATE INDEX IF NOT EXISTS idx_payee_aliases_group ON payee_aliases(group_id, normalized_payee);
+`
+
+const createSlipReferencesTable = `
+CREATE TABLE IF NOT EXISTS slip_references (
+    id             TEXT PRIMARY KEY,
+    group_id       TEXT NOT NULL,
+    ref_key        TEXT NOT NULL,
+    transaction_id TEXT NOT NULL,
+    amount         REAL NOT NULL,
+    created_at     TEXT NOT NULL,
+    UNIQUE(group_id, ref_key),
+    FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
+);
+`
+
+const createSlipReferencesIndex = `
+CREATE INDEX IF NOT EXISTS idx_slip_references_group ON slip_references(group_id, ref_key);
+`
+
+const createMCPPendingActionsTable = `
+CREATE TABLE IF NOT EXISTS mcp_pending_actions (
+    id           TEXT PRIMARY KEY,
+    group_id     TEXT NOT NULL,
+    user_id      TEXT NOT NULL,
+    chat_id      TEXT NOT NULL DEFAULT '',
+    tool_name    TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    preview_text TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'CONFIRMED', 'CANCELLED', 'EXPIRED')),
+    expires_at   TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+`
+
+const createMCPPendingActionsIndex = `
+CREATE INDEX IF NOT EXISTS idx_mcp_pending_actions_lookup ON mcp_pending_actions(id, group_id, status);
+`
+
+const createTelegramChatMemoryTable = `
+CREATE TABLE IF NOT EXISTS telegram_chat_memory (
+    chat_id         TEXT NOT NULL,
+    user_id         TEXT NOT NULL,
+    active_group_id TEXT,
+    messages_json   TEXT NOT NULL DEFAULT '[]',
+    updated_at      TEXT NOT NULL,
+    PRIMARY KEY (chat_id, user_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+`
+
+const createMCPAPITokensTable = `
+CREATE TABLE IF NOT EXISTS mcp_api_tokens (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL,
+    group_id     TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    token_hash   TEXT UNIQUE NOT NULL,
+    scopes       TEXT NOT NULL DEFAULT 'read,write',
+    last_used_at TEXT,
+    revoked_at   TEXT,
+    created_at   TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
+);
+`
+
+const createMCPAPITokensIndex = `
+CREATE INDEX IF NOT EXISTS idx_mcp_api_tokens_user ON mcp_api_tokens(user_id, group_id);
+`
+
 // defaultCategories are seeded on first migration using INSERT OR IGNORE.
 var defaultCategories = map[string][]string{
 	"INCOME": {
@@ -399,6 +494,11 @@ func (d *DB) Migrate() error {
 		{"group_settings", createGroupSettingsTable},
 		{"telegram_link_codes", createTelegramLinkCodesTable},
 		{"daily_usage_stats", createDailyUsageStatsTable},
+		{"payee_aliases", createPayeeAliasesTable},
+		{"slip_references", createSlipReferencesTable},
+		{"mcp_pending_actions", createMCPPendingActionsTable},
+		{"telegram_chat_memory", createTelegramChatMemoryTable},
+		{"mcp_api_tokens", createMCPAPITokensTable},
 	}
 
 	for _, t := range tables {
@@ -528,6 +628,18 @@ func (d *DB) Migrate() error {
 	}
 	if _, err := d.ExecContext(ctx, createTelegramIndexes); err != nil {
 		return fmt.Errorf("failed to create telegram indexes: %w", err)
+	}
+	if _, err := d.ExecContext(ctx, createPayeeAliasesIndex); err != nil {
+		return fmt.Errorf("failed to create payee_aliases index: %w", err)
+	}
+	if _, err := d.ExecContext(ctx, createSlipReferencesIndex); err != nil {
+		return fmt.Errorf("failed to create slip_references index: %w", err)
+	}
+	if _, err := d.ExecContext(ctx, createMCPPendingActionsIndex); err != nil {
+		return fmt.Errorf("failed to create mcp_pending_actions index: %w", err)
+	}
+	if _, err := d.ExecContext(ctx, createMCPAPITokensIndex); err != nil {
+		return fmt.Errorf("failed to create mcp_api_tokens index: %w", err)
 	}
 
 	// Alterations for credit_installments evolution

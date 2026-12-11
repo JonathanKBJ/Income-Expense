@@ -1,10 +1,12 @@
 import { useState, useEffect } from "react";
-import { Button, Input, message, Modal, Table, Tag, Tooltip, Switch, InputNumber } from "antd";
+import { Button, Input, message, Modal, Table, Tag, Tooltip, Switch, InputNumber, Alert, Popconfirm } from "antd";
 import {
   CopyOutlined, UserAddOutlined, LogoutOutlined,
   CreditCardOutlined, DollarOutlined, LineChartOutlined, LockOutlined, ShareAltOutlined,
   SendOutlined, CheckCircleOutlined, InfoCircleOutlined, BarChartOutlined, CalendarOutlined,
+  ApiOutlined, KeyOutlined, DeleteOutlined,
 } from "@ant-design/icons";
+import { API_BASE } from "../api/client";
 import { useAuth } from "../contexts/AuthContext";
 import {
   getActivityFeed,
@@ -21,9 +23,13 @@ import {
   getTelegramStatus,
   generateTelegramLinkCode,
   getTelegramUsageStats,
+  listMCPTokens,
+  createMCPToken,
+  revokeMCPToken,
   type TelegramStatus,
   type GenerateLinkCodeResponse,
   type TelegramUsageStats,
+  type MCPToken,
 } from "../api/telegram";
 import { useLanguage } from "../contexts/LanguageContext";
 
@@ -57,6 +63,13 @@ export default function GroupPage() {
   const [usageStats, setUsageStats] = useState<TelegramUsageStats | null>(null);
   const [showUsageModal, setShowUsageModal] = useState(false);
   const [loadingUsage, setLoadingUsage] = useState(false);
+
+  const [mcpTokens, setMcpTokens] = useState<MCPToken[]>([]);
+  const [mcpTokenName, setMcpTokenName] = useState("");
+  const [creatingMcpToken, setCreatingMcpToken] = useState(false);
+  const [newMcpToken, setNewMcpToken] = useState<string | null>(null);
+
+  const mcpEndpointUrl = `${API_BASE.replace(/\/+$/, "")}/mcp`;
   useEffect(() => {
     if (groupInfo?.settings) {
       setShareCredit(groupInfo.settings.shareCredit);
@@ -152,6 +165,44 @@ export default function GroupPage() {
       getActivityFeed(20).then(setActivity).catch(() => {});
     }
   }, [groupInfo]);
+
+  useEffect(() => {
+    if (groupInfo) {
+      listMCPTokens().then((res) => setMcpTokens(res.tokens || [])).catch(() => {});
+    }
+  }, [groupInfo]);
+
+  async function handleCreateMcpToken() {
+    setCreatingMcpToken(true);
+    try {
+      const label = mcpTokenName.trim() || "MCP Client";
+      const res = await createMCPToken(label);
+      setNewMcpToken(res.token);
+      setMcpTokenName("");
+      const updated = await listMCPTokens();
+      setMcpTokens(updated.tokens || []);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "Failed to create MCP token");
+    } finally {
+      setCreatingMcpToken(false);
+    }
+  }
+
+  async function handleRevokeMcpToken(id: string) {
+    try {
+      await revokeMCPToken(id);
+      message.success(t.group.mcpRevokedSuccess);
+      const updated = await listMCPTokens();
+      setMcpTokens(updated.tokens || []);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "Failed to revoke MCP token");
+    }
+  }
+
+  function copyText(val: string, successMsg: string) {
+    navigator.clipboard.writeText(val);
+    message.success(successMsg);
+  }
 
   async function handleRename() {
     try {
@@ -706,6 +757,144 @@ export default function GroupPage() {
           </div>
         )}
       </Modal>
+      </div>
+
+      {/* MCP Server Access Section */}
+      <div className="group-section" style={{ marginTop: 20 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, flexWrap: "wrap", gap: 8 }}>
+          <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
+            <ApiOutlined style={{ color: "#8b5cf6" }} />
+            {t.group.mcpTitle}
+          </h3>
+        </div>
+        <p style={{ color: "var(--text-secondary)", fontSize: 13, marginBottom: 16 }}>
+          {t.group.mcpSubtitle}
+        </p>
+
+        <div
+          style={{
+            padding: "16px 20px",
+            background: "var(--bg-card)",
+            border: "1px solid var(--border-subtle)",
+            borderRadius: 12,
+            display: "flex",
+            flexDirection: "column",
+            gap: 14,
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 6 }}>
+              {t.group.mcpEndpointLabel}
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", maxWidth: 560 }}>
+              <Input value={mcpEndpointUrl} readOnly style={{ fontFamily: "monospace", fontSize: 13 }} />
+              <Button
+                icon={<CopyOutlined />}
+                onClick={() => copyText(mcpEndpointUrl, t.group.mcpEndpointCopied)}
+              >
+                {t.group.copyCode}
+              </Button>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <Input
+              placeholder={t.group.mcpTokenNamePlaceholder}
+              value={mcpTokenName}
+              onChange={(e) => setMcpTokenName(e.target.value)}
+              style={{ maxWidth: 320 }}
+              onPressEnter={handleCreateMcpToken}
+            />
+            <Button
+              type="primary"
+              icon={<KeyOutlined />}
+              onClick={handleCreateMcpToken}
+              loading={creatingMcpToken}
+            >
+              {t.group.mcpCreateTokenBtn}
+            </Button>
+          </div>
+
+          {newMcpToken && (
+            <Alert
+              type="success"
+              showIcon
+              closable
+              onClose={() => setNewMcpToken(null)}
+              message={t.group.mcpTokenCreatedTitle}
+              description={
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 6 }}>
+                  <span style={{ fontSize: 12 }}>{t.group.mcpTokenCreatedWarning}</span>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", maxWidth: 560 }}>
+                    <Input value={newMcpToken} readOnly style={{ fontFamily: "monospace", fontWeight: 600 }} />
+                    <Button
+                      type="primary"
+                      icon={<CopyOutlined />}
+                      onClick={() => copyText(newMcpToken, t.group.mcpTokenCopied)}
+                    >
+                      {t.group.mcpCopyToken}
+                    </Button>
+                  </div>
+                </div>
+              }
+            />
+          )}
+
+          {mcpTokens.length === 0 ? (
+            <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>{t.group.mcpNoTokens}</div>
+          ) : (
+            <Table
+              dataSource={mcpTokens}
+              rowKey="id"
+              pagination={false}
+              size="small"
+              scroll={{ x: "max-content" }}
+              columns={[
+                { title: t.group.mcpTokenNameCol, dataIndex: "name", key: "name" },
+                {
+                  title: t.common.status,
+                  key: "status",
+                  render: (_: unknown, record: MCPToken) =>
+                    record.revokedAt ? (
+                      <Tag color="default">{t.group.mcpRevokedTag}</Tag>
+                    ) : (
+                      <Tag color="green">{t.group.mcpActiveTag}</Tag>
+                    ),
+                },
+                {
+                  title: t.group.mcpLastUsed,
+                  dataIndex: "lastUsedAt",
+                  key: "lastUsedAt",
+                  render: (val?: string) => (val ? formatTime(val) : t.group.mcpNeverUsed),
+                },
+                {
+                  title: "",
+                  key: "actions",
+                  render: (_: unknown, record: MCPToken) =>
+                    !record.revokedAt ? (
+                      <Popconfirm
+                        title={t.group.mcpRevokeConfirm}
+                        onConfirm={() => handleRevokeMcpToken(record.id)}
+                        okText={t.group.mcpRevokeBtn}
+                        cancelText={t.common.cancel}
+                      >
+                        <Button size="small" danger icon={<DeleteOutlined />}>
+                          {t.group.mcpRevokeBtn}
+                        </Button>
+                      </Popconfirm>
+                    ) : null,
+                },
+              ]}
+            />
+          )}
+
+          <div style={{ fontSize: 12, color: "var(--text-secondary)", display: "flex", gap: 6, alignItems: "flex-start" }}>
+            <InfoCircleOutlined style={{ marginTop: 2, flexShrink: 0 }} />
+            <span>
+              <strong>{t.group.mcpGuideTitle}:</strong> {t.group.mcpGuideText}
+            </span>
+          </div>
+        </div>
       </div>
 
       {/* Activity Feed */}

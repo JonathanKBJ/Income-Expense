@@ -1,4 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
+export const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
 
 // Custom event dispatched when the server returns 401 (token expired/invalid).
 // App.tsx listens for this to trigger logout without a hard reload.

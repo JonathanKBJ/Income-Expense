@@ -45,3 +45,36 @@ export interface TelegramUsageStats {
 export async function getTelegramUsageStats(): Promise<TelegramUsageStats> {
   return apiFetch("/api/me/telegram/usage");
 }
+
+export interface MCPToken {
+  id: string;
+  userId: string;
+  groupId: string;
+  name: string;
+  scopes: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
+  createdAt: string;
+}
+
+export interface CreateMCPTokenResponse {
+  token: string;
+  tokenInfo: MCPToken;
+}
+
+export async function listMCPTokens(): Promise<{ tokens: MCPToken[] }> {
+  return apiFetch("/api/me/mcp-tokens");
+}
+
+export async function createMCPToken(name: string, scopes = "read,write"): Promise<CreateMCPTokenResponse> {
+  return apiFetch("/api/me/mcp-tokens", {
+    method: "POST",
+    body: JSON.stringify({ name, scopes }),
+  });
+}
+
+export async function revokeMCPToken(id: string): Promise<{ message: string }> {
+  return apiFetch(`/api/me/mcp-tokens/${id}`, {
+    method: "DELETE",
+  });
+}

@@ -24,6 +24,7 @@ func New(
 	loanHandler *handlers.LoanHandler,
 	creditHandler *handlers.CreditHandler,
 	telegramHandler *handlers.TelegramHandler,
+	mcpHandler http.Handler,
 ) http.Handler {
 	r := chi.NewRouter()
 
@@ -43,11 +44,16 @@ func New(
 			"http://127.0.0.1:5173",
 		},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Request-ID"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Request-ID", "Mcp-Protocol-Version", "X-Telegram-Bot-Secret", "X-Telegram-User-Id", "X-Telegram-Chat-Id"},
 		ExposedHeaders:   []string{"Link"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
+
+	// --- Embedded MCP Streamable HTTP Endpoint ---
+	if mcpHandler != nil {
+		r.Handle("/mcp", mcpHandler)
+	}
 
 	// --- Public Routes ---
 	r.Route("/auth", func(r chi.Router) {
@@ -63,6 +69,10 @@ func New(
 		r.Post("/transactions", telegramHandler.CreateTransaction)
 		r.Get("/usage", telegramHandler.GetUsage)
 		r.Post("/usage/increment", telegramHandler.IncrementUsage)
+		r.Get("/chat-memory", telegramHandler.GetChatMemory)
+		r.Put("/chat-memory", telegramHandler.SaveChatMemory)
+		r.Post("/cron/daily-digest", telegramHandler.CronDailyDigest)
+		r.Get("/cron/daily-digest", telegramHandler.CronDailyDigest)
 		r.Post("/cron/post-installments", creditHandler.CronPostInstallments)
 		r.Get("/cron/post-installments", creditHandler.CronPostInstallments)
 	})
@@ -83,6 +93,8 @@ func New(
 				// Write: EDITOR+
 				r.With(middleware.GroupRoleMiddleware(models.RoleEditor)).Post("/", txHandler.CreateTransaction)
 				r.With(middleware.GroupRoleMiddleware(models.RoleEditor)).Post("/batch", txHandler.CreateTransactionsBatch)
+				r.With(middleware.GroupRoleMiddleware(models.RoleEditor)).Patch("/batch", txHandler.BatchUpdate)
+				r.With(middleware.GroupRoleMiddleware(models.RoleEditor)).Post("/clone", txHandler.CloneMonth)
 				r.With(middleware.GroupRoleMiddleware(models.RoleEditor)).Post("/batch-to-group", txHandler.CreateTransactionsBatchToGroup)
 				r.With(middleware.GroupRoleMiddleware(models.RoleEditor)).Patch("/{id}", txHandler.UpdateTransaction)
 				r.With(middleware.GroupRoleMiddleware(models.RoleEditor)).Delete("/{id}", txHandler.DeleteTransaction)
@@ -118,6 +130,11 @@ func New(
 					r.Get("/status", telegramHandler.GetStatus)
 					r.Post("/link-code", telegramHandler.GenerateLinkCode)
 					r.Get("/usage", telegramHandler.GetUsage)
+				})
+				r.Route("/mcp-tokens", func(r chi.Router) {
+					r.Get("/", telegramHandler.ListMCPTokens)
+					r.Post("/", telegramHandler.CreateMCPToken)
+					r.Delete("/{id}", telegramHandler.RevokeMCPToken)
 				})
 			})
 
