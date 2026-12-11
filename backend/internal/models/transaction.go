@@ -163,9 +163,10 @@ type UpdateTransactionRequest struct {
 	Status          *ExpenseStatus `json:"status,omitempty"`
 	PaidAmount      *float64       `json:"paidAmount,omitempty"`
 	UserID          *string        `json:"userId,omitempty"` // Optional: change wallet owner (must be group member)
-	ReceiptImage    *string        `json:"receiptImage,omitempty"`
-	CreditAccountID *string        `json:"creditAccountId,omitempty"`
-	LoanID          *string        `json:"loanId,omitempty"`
+	ReceiptImage        *string        `json:"receiptImage,omitempty"`
+	CreditAccountID     *string        `json:"creditAccountId,omitempty"`
+	LoanID              *string        `json:"loanId,omitempty"`
+	AllowWithoutReceipt bool           `json:"-"` // Internal MCP opt-in flag; ignored by Web REST JSON
 }
 
 // TransactionSummary holds aggregated dashboard metrics for a given month.

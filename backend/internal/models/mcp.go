@@ -85,10 +85,11 @@ type BatchUpdateTransactionItem struct {
 
 // BatchUpdateTransactionsRequest modifies or deletes multiple transactions within a billing month.
 type BatchUpdateTransactionsRequest struct {
-	Month   int                          `json:"month"`
-	Year    int                          `json:"year"`
-	DryRun  bool                         `json:"dryRun,omitempty"`
-	Updates []BatchUpdateTransactionItem `json:"updates"`
+	Month               int                          `json:"month"`
+	Year                int                          `json:"year"`
+	DryRun              bool                         `json:"dryRun,omitempty"`
+	AllowWithoutReceipt bool                         `json:"allowWithoutReceipt,omitempty"`
+	Updates             []BatchUpdateTransactionItem `json:"updates"`
 }
 
 // BatchUpdateDiffItem shows the before/after impact of one batch update or delete item.
@@ -104,19 +105,24 @@ type BatchUpdateDiffItem struct {
 	NewDescription string          `json:"newDescription,omitempty"`
 	OldCategory    string          `json:"oldCategory,omitempty"`
 	NewCategory    string          `json:"newCategory,omitempty"`
+	OldStatus      *ExpenseStatus  `json:"oldStatus,omitempty"`
+	NewStatus      *ExpenseStatus  `json:"newStatus,omitempty"`
+	MissingReceipt bool            `json:"missingReceipt,omitempty"`
 	AnomalyWarning string          `json:"anomalyWarning,omitempty"`
 }
 
 // BatchUpdateTransactionsResult summarizes a batch update/delete preview or execution.
 type BatchUpdateTransactionsResult struct {
-	DryRun           bool                  `json:"dryRun"`
-	Month            int                   `json:"month"`
-	Year             int                   `json:"year"`
-	UpdatedCount     int                   `json:"updatedCount"`
-	DeletedCount     int                   `json:"deletedCount"`
-	NetBalanceImpact float64               `json:"netBalanceImpact"`
-	Changes          []BatchUpdateDiffItem `json:"changes"`
-	Warnings         []string              `json:"warnings,omitempty"`
+	DryRun              bool                  `json:"dryRun"`
+	Month               int                   `json:"month"`
+	Year                int                   `json:"year"`
+	UpdatedCount        int                   `json:"updatedCount"`
+	DeletedCount        int                   `json:"deletedCount"`
+	NetBalanceImpact    float64               `json:"netBalanceImpact"`
+	Changes             []BatchUpdateDiffItem `json:"changes"`
+	Warnings            []string              `json:"warnings,omitempty"`
+	MissingReceiptCount int                   `json:"missingReceiptCount,omitempty"`
+	MissingReceiptItems []string              `json:"missingReceiptItems,omitempty"`
 }
 
 // MatchSlipRequest carries slip metadata extracted from an image or prompt for bill matching.

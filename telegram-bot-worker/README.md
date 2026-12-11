@@ -1,6 +1,6 @@
 # Telegram Bot & Slip AI Parser (Cloudflare Worker)
 
-Cloudflare Worker สำหรับทำหน้าที่เป็น Gateway เชื่อมระหว่าง **Telegram Group Chat** กับ **Expense Tracker Web Backend** พร้อมระบบ **Gemini 2.0 Flash Multimodal Vision** สแกนสลิปโอนเงินธนาคารไทยอัตโนมัติ
+Cloudflare Worker สำหรับทำหน้าที่เป็น Gateway เชื่อมระหว่าง **Telegram Group Chat** กับ **Expense Tracker Web Backend** พร้อมระบบ **Gemini 3.5 Flash-Lite Multimodal Vision** สแกนสลิปโอนเงินธนาคารไทยอัตโนมัติ
 
 ---
 
@@ -11,7 +11,7 @@ Cloudflare Worker สำหรับทำหน้าที่เป็น Gate
    - นำรหัสมาส่งในกลุ่ม Telegram บอทจะผูกบัญชีผู้ใช้และกลุ่มพร้อมกันในครั้งเดียว
 2. **สแกนสลิปโอนเงินอัจฉริยะ (Smart Slip Matching)**
    - สมาชิกส่งรูปสลิปในกลุ่ม Telegram
-   - AI (Gemini 2.0 Flash) สกัดยอดเงิน, หมวดหมู่, และรายละเอียด
+   - AI (Gemini 3.5 Flash-Lite พร้อม fallback ตระกูล Gemini 3.x) สกัดยอดเงิน, หมวดหมู่, และรายละเอียด
    - ตรวจสอบกับรายการบิลที่ค้างชำระ (`status = 'PENDING'`) ในกลุ่ม
    - แสดงปุ่ม **Inline Keyboard** ให้กดเลือกระหว่าง:
      - `[ ✅ ตัดจ่ายบิลค้างชำระ ]`
@@ -61,6 +61,9 @@ npx wrangler secret put TELEGRAM_BOT_SECRET
 
 npx wrangler secret put GEMINI_API_KEY
 # วาง Gemini API Key จาก Google AI Studio
+
+# (ไม่บังคับ) หากต้องการกำหนด/ล็อกชื่อโมเดล Gemini เอง สามารถเพิ่มใน wrangler.toml [vars] ได้:
+# GEMINI_MODEL = "gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3.8-flash"
 
 # (ไม่บังคับ) หากต้องการใช้ DeepSeek API ร่วมด้วยหรือเป็น Fallback:
 # npx wrangler secret put DEEPSEEK_API_KEY

@@ -110,14 +110,15 @@ func (s *Server) buildToolRegistry() map[string]toolEntry {
 				Name:        "update_transaction",
 				Description: "Update an existing transaction's amount, description, category, date, status, or paidAmount.",
 				InputSchema: objSchemaReq(map[string]interface{}{
-					"transactionId": strProp("Transaction ID"),
-					"amount":        numProp("New amount"),
-					"description":   strProp("New description"),
-					"category":      strProp("New category"),
-					"date":          strProp("New date YYYY-MM-DD"),
-					"billingCycle":  strProp("New billingCycle YYYY-MM"),
-					"status":        strProp("PENDING or PAID"),
-					"paidAmount":    numProp("Paid amount"),
+					"transactionId":       strProp("Transaction ID"),
+					"amount":              numProp("New amount"),
+					"description":         strProp("New description"),
+					"category":            strProp("New category"),
+					"date":                strProp("New date YYYY-MM-DD"),
+					"billingCycle":        strProp("New billingCycle YYYY-MM"),
+					"status":              strProp("PENDING or PAID"),
+					"paidAmount":          numProp("Paid amount"),
+					"allowWithoutReceipt": boolProp("If true, explicitly allows marking an expense as PAID without a receipt image (voluntary opt-in)"),
 				}, []string{"transactionId"}),
 				Annotations: &ToolAnnotations{Title: "Update Transaction"},
 			},
@@ -129,9 +130,10 @@ func (s *Server) buildToolRegistry() map[string]toolEntry {
 				Name:        "batch_update_transactions",
 				Description: "Update or delete multiple transactions in a billing month at once (matched by transactionId or matchDescription). Supports dryRun preview with diff & anomaly warnings.",
 				InputSchema: objSchemaReq(map[string]interface{}{
-					"month":  intProp("Billing month 1-12"),
-					"year":   intProp("Billing year 2000-2100"),
-					"dryRun": boolProp("If true, computes diff preview without writing to DB"),
+					"month":               intProp("Billing month 1-12"),
+					"year":                intProp("Billing year 2000-2100"),
+					"dryRun":              boolProp("If true, computes diff preview without writing to DB"),
+					"allowWithoutReceipt": boolProp("If true, explicitly allows marking expense(s) as PAID without a receipt image (voluntary opt-in)"),
 					"updates": map[string]interface{}{
 						"type":        "array",
 						"description": "List of updates/deletions",
@@ -144,6 +146,8 @@ func (s *Server) buildToolRegistry() map[string]toolEntry {
 								"description":      strProp("Updated description"),
 								"category":         strProp("Updated category"),
 								"date":             strProp("Updated YYYY-MM-DD"),
+								"status":           strProp("Updated status: PENDING or PAID"),
+								"paidAmount":       numProp("Updated paid amount"),
 								"delete":           boolProp("If true, delete this transaction"),
 							},
 						},
@@ -251,13 +255,14 @@ func (s *Server) buildToolRegistry() map[string]toolEntry {
 				Name:        "pay_pending_bill",
 				Description: "Mark a pending bill as PAID with optional receiptImage, amount adjustment, two-way credit/loan sync, and payee alias learning.",
 				InputSchema: objSchemaReq(map[string]interface{}{
-					"transactionId":      strProp("Pending transaction ID"),
-					"paidAmount":         numProp("Actual paid amount (defaults to bill amount)"),
-					"receiptImage":       strProp("Receipt image data URI (data:image/jpeg;base64,...)"),
-					"adjustAmountToPaid": boolProp("If true, updates billed amount to match paidAmount"),
-					"payeeName":          strProp("Raw payee name from slip to learn alias"),
-					"bankName":           strProp("Bank name from slip"),
-					"slipRefNo":          strProp("Slip reference ID for duplicate protection"),
+					"transactionId":       strProp("Pending transaction ID"),
+					"paidAmount":          numProp("Actual paid amount (defaults to bill amount)"),
+					"receiptImage":        strProp("Receipt image data URI (data:image/jpeg;base64,...)"),
+					"adjustAmountToPaid":  boolProp("If true, updates billed amount to match paidAmount"),
+					"payeeName":           strProp("Raw payee name from slip to learn alias"),
+					"bankName":            strProp("Bank name from slip"),
+					"slipRefNo":           strProp("Slip reference ID for duplicate protection"),
+					"allowWithoutReceipt": boolProp("If true, explicitly allows paying a pending bill without attaching a receipt image (voluntary opt-in)"),
 				}, []string{"transactionId"}),
 				Annotations: &ToolAnnotations{Title: "Pay Pending Bill"},
 			},
@@ -345,8 +350,9 @@ func (s *Server) buildToolRegistry() map[string]toolEntry {
 				Name:        "execute_pending_action",
 				Description: "Confirm and execute a previously staged Tier-2 pending action by ID.",
 				InputSchema: objSchemaReq(map[string]interface{}{
-					"actionId":     strProp("Pending action ID"),
-					"receiptImage": strProp("Optional receipt image data URI for staged slip payment actions"),
+					"actionId":            strProp("Pending action ID"),
+					"receiptImage":        strProp("Optional receipt image data URI for staged slip payment actions"),
+					"allowWithoutReceipt": boolProp("If true, explicitly confirms marking pending expense(s) as PAID without a receipt image"),
 				}, []string{"actionId"}),
 				Annotations: &ToolAnnotations{Title: "Execute Pending Action", DestructiveHint: true},
 			},
@@ -552,7 +558,8 @@ func (s *Server) toolCreateTransaction(ctx context.Context, actor *models.ActorC
 
 func (s *Server) toolUpdateTransaction(ctx context.Context, actor *models.ActorContext, rawArgs json.RawMessage) (interface{}, error) {
 	var args struct {
-		TransactionID string `json:"transactionId"`
+		TransactionID       string `json:"transactionId"`
+		OptInWithoutReceipt bool   `json:"allowWithoutReceipt,omitempty"`
 		models.UpdateTransactionRequest
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
@@ -561,6 +568,12 @@ func (s *Server) toolUpdateTransaction(ctx context.Context, actor *models.ActorC
 	if args.TransactionID == "" {
 		return nil, errors.New("transactionId is required")
 	}
+	if args.Status != nil {
+		st := models.ExpenseStatus(strings.ToUpper(string(*args.Status)))
+		args.Status = &st
+	}
+	req := args.UpdateTransactionRequest
+	req.AllowWithoutReceipt = args.OptInWithoutReceipt
 	existing, err := s.ops.txRepo.GetByID(ctx, args.TransactionID, actor.GroupID)
 	if err != nil {
 		return nil, err
@@ -568,16 +581,20 @@ func (s *Server) toolUpdateTransaction(ctx context.Context, actor *models.ActorC
 	if existing == nil {
 		return nil, errors.New("transaction not found")
 	}
-	if err := middleware.ValidateUpdateRequest(&args.UpdateTransactionRequest, existing); err != nil {
+	if err := middleware.ValidateUpdateRequest(&req, existing); err != nil {
 		return nil, err
 	}
-	updated, err := s.ops.txRepo.Update(ctx, args.TransactionID, actor.GroupID, args.UpdateTransactionRequest)
+	updated, err := s.ops.txRepo.Update(ctx, args.TransactionID, actor.GroupID, req)
 	if err != nil {
 		return nil, err
 	}
 	s.ops.syncPaidTransition(ctx, existing, updated, actor)
+	withoutRcpt := req.AllowWithoutReceipt && req.Status != nil && *req.Status == models.StatusPaid &&
+		existing.Type == models.TypeExpense &&
+		(req.ReceiptImage == nil || *req.ReceiptImage == "") &&
+		(existing.ReceiptImage == nil || *existing.ReceiptImage == "")
 	s.ops.logActivity(ctx, actor.GroupID, actor.UserID, "UPDATE_TRANSACTION", "transaction", updated.ID,
-		fmt.Sprintf(`{"amount":%.2f,"type":"%s","category":"%s","source":"%s"}`, updated.Amount, updated.Type, updated.Category, actor.Source))
+		fmt.Sprintf(`{"amount":%.2f,"type":"%s","category":"%s","source":"%s","withoutReceipt":%t}`, updated.Amount, updated.Type, updated.Category, actor.Source, withoutRcpt))
 	updated.ReceiptImage = nil
 	return updated, nil
 }
@@ -688,11 +705,16 @@ func (s *Server) toolMatchSlipCandidates(ctx context.Context, actor *models.Acto
 }
 
 func (s *Server) toolPayPendingBill(ctx context.Context, actor *models.ActorContext, rawArgs json.RawMessage) (interface{}, error) {
-	var req models.TelegramPayBillRequest
-	if err := json.Unmarshal(rawArgs, &req); err != nil {
+	var args struct {
+		OptInWithoutReceipt bool `json:"allowWithoutReceipt,omitempty"`
+		models.TelegramPayBillRequest
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return nil, err
 	}
+	req := args.TelegramPayBillRequest
 	req.TelegramUserID = actor.UserID
+	req.AllowWithoutReceipt = args.OptInWithoutReceipt
 	tx, err := s.ops.PayPendingBillWithSync(ctx, actor, req)
 	if err != nil {
 		return nil, err
@@ -840,8 +862,9 @@ func (s *Server) toolStagePendingAction(ctx context.Context, actor *models.Actor
 
 func (s *Server) toolExecutePendingAction(ctx context.Context, actor *models.ActorContext, rawArgs json.RawMessage) (interface{}, error) {
 	var args struct {
-		ActionID     string `json:"actionId"`
-		ReceiptImage string `json:"receiptImage,omitempty"`
+		ActionID            string `json:"actionId"`
+		ReceiptImage        string `json:"receiptImage,omitempty"`
+		AllowWithoutReceipt bool   `json:"allowWithoutReceipt,omitempty"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return nil, err
@@ -873,7 +896,8 @@ func (s *Server) toolExecutePendingAction(ctx context.Context, actor *models.Act
 
 	// Pre-validate delegated tool permissions before claiming status
 	switch act.ToolName {
-	case "create_credit_account", "update_credit_account", "delete_credit_account",
+	case "update_transaction", "pay_pending_bill",
+		"create_credit_account", "update_credit_account", "delete_credit_account",
 		"reconcile_credit_account", "delete_credit_transaction", "manage_credit_installment",
 		"create_loan", "update_loan", "delete_loan", "delete_loan_entry",
 		"update_group_settings", "manage_categories":
@@ -910,7 +934,26 @@ func (s *Server) toolExecutePendingAction(ctx context.Context, actor *models.Act
 		var p models.BatchUpdateTransactionsRequest
 		if execErr = json.Unmarshal([]byte(act.PayloadJSON), &p); execErr == nil {
 			p.DryRun = false
+			if args.AllowWithoutReceipt {
+				p.AllowWithoutReceipt = true
+			}
 			res, execErr = s.ops.BatchUpdateTransactions(ctx, actor, p)
+		}
+	case "update_transaction", "pay_pending_bill":
+		payload := json.RawMessage(act.PayloadJSON)
+		if args.AllowWithoutReceipt {
+			var rawMap map[string]interface{}
+			if execErr = json.Unmarshal([]byte(act.PayloadJSON), &rawMap); execErr == nil {
+				if rawMap == nil {
+					rawMap = map[string]interface{}{}
+				}
+				rawMap["allowWithoutReceipt"] = true
+				payload, execErr = json.Marshal(rawMap)
+			}
+		}
+		if execErr == nil {
+			entry := s.tools[act.ToolName]
+			res, execErr = entry.handler(ctx, actor, payload)
 		}
 	case "delete_transactions":
 		var p struct {

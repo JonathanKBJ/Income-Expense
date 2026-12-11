@@ -674,3 +674,151 @@ func TestAuditHardening_FailClosedSecretScopesOwnershipAndMultiBillReceipt(t *te
 		t.Fatalf("expected COMBO-REF-99 to be recorded after pay_multi_bills")
 	}
 }
+
+func TestHybridNoReceiptOptIn_PreviewGuardExecutionAndRESTIsolation(t *testing.T) {
+	f := setupTestFixture(t)
+	defer f.db.Close()
+	ctx := context.Background()
+
+	msx, err := f.txRepo.Create(ctx, models.CreateTransactionRequest{
+		Type: models.TypeExpense, Category: "Transportation", Description: "MSX", Amount: 5000, Date: "2026-05-10",
+	}, f.ownerID, f.ownerID, f.groupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inet, err := f.txRepo.Create(ctx, models.CreateTransactionRequest{
+		Type: models.TypeExpense, Category: "Utilities", Description: "Internet", Amount: 700, Date: "2026-05-12",
+	}, f.ownerID, f.ownerID, f.groupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Dry-run preview detects missing receipt on MSX without failing
+	updAmt := 750.0
+	paidSt := models.StatusPaid
+	isErr, dryRes := callToolJSON(t, f, "tg-alice", "-100123456", "batch_update_transactions", map[string]interface{}{
+		"month": 5, "year": 2026, "dryRun": true,
+		"updates": []map[string]interface{}{
+			{"transactionId": inet.ID, "amount": updAmt},
+			{"transactionId": msx.ID, "status": paidSt},
+		},
+	})
+	if isErr {
+		t.Fatalf("expected dryRun preview with missing receipt to succeed, got err: %v", dryRes)
+	}
+	if int(dryRes["missingReceiptCount"].(float64)) != 1 {
+		t.Fatalf("expected missingReceiptCount=1, got %v", dryRes["missingReceiptCount"])
+	}
+	missingItems := dryRes["missingReceiptItems"].([]interface{})
+	if len(missingItems) != 1 || missingItems[0] != "MSX" {
+		t.Fatalf("expected missingReceiptItems=[MSX], got %v", missingItems)
+	}
+	warnings := dryRes["warnings"].([]interface{})
+	if len(warnings) == 0 || !strings.Contains(warnings[0].(string), "MSX") {
+		t.Fatalf("expected Thai missing-receipt warning mentioning MSX, got %v", warnings)
+	}
+
+	// 2. Non-dryRun without allowWithoutReceipt fails BEFORE mutating any row (Internet stays 700)
+	isErr, errRes := callToolJSON(t, f, "tg-alice", "-100123456", "batch_update_transactions", map[string]interface{}{
+		"month": 5, "year": 2026, "dryRun": false,
+		"updates": []map[string]interface{}{
+			{"transactionId": inet.ID, "amount": updAmt},
+			{"transactionId": msx.ID, "status": paidSt},
+		},
+	})
+	if !isErr {
+		t.Fatalf("expected non-dryRun batch update without allowWithoutReceipt to fail")
+	}
+	inetCheck, _ := f.txRepo.GetByID(ctx, inet.ID, f.groupID)
+	if inetCheck.Amount != 700 {
+		t.Fatalf("expected atomic fail before mutations (Internet stays 700), got %v", inetCheck.Amount)
+	}
+	_ = errRes
+
+	// 3. Staged batch_update_transactions: execute without opt-in fails & reverts PENDING; execute with opt-in succeeds
+	batchPayload, _ := json.Marshal(models.BatchUpdateTransactionsRequest{
+		Month: 5, Year: 2026, DryRun: false,
+		Updates: []models.BatchUpdateTransactionItem{
+			{MatchDescription: "MSX", Status: &paidSt},
+		},
+	})
+	stagedBatch, err := f.mcpRepo.CreatePendingAction(ctx, f.groupID, f.ownerID, "-100123456", "batch_update_transactions", string(batchPayload), "Mark MSX paid")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	isErr, _ = callToolJSON(t, f, "tg-alice", "-100123456", "execute_pending_action", map[string]interface{}{
+		"actionId": stagedBatch.ID,
+	})
+	if !isErr {
+		t.Fatalf("expected staged batch update without allowWithoutReceipt to fail")
+	}
+	reverted, _ := f.mcpRepo.GetPendingAction(ctx, stagedBatch.ID, f.groupID)
+	if reverted == nil || reverted.Status != "PENDING" {
+		t.Fatalf("expected failed action to revert to PENDING, got %+v", reverted)
+	}
+
+	isErr, execBatchRes := callToolJSON(t, f, "tg-alice", "-100123456", "execute_pending_action", map[string]interface{}{
+		"actionId":            stagedBatch.ID,
+		"allowWithoutReceipt": true,
+	})
+	if isErr {
+		t.Fatalf("expected staged batch update with allowWithoutReceipt=true to succeed, got %v", execBatchRes)
+	}
+	msxAfter, _ := f.txRepo.GetByID(ctx, msx.ID, f.groupID)
+	if msxAfter.Status == nil || *msxAfter.Status != models.StatusPaid || msxAfter.PaidAmount == nil || *msxAfter.PaidAmount != 5000 {
+		t.Fatalf("expected MSX to be PAID with paidAmount=5000, got %+v", msxAfter)
+	}
+
+	// 4. Staged single-item update_transaction with allowWithoutReceipt=true succeeds
+	singlePayload, _ := json.Marshal(map[string]interface{}{
+		"transactionId": inet.ID,
+		"status":        "PAID",
+	})
+	stagedSingle, err := f.mcpRepo.CreatePendingAction(ctx, f.groupID, f.ownerID, "-100123456", "update_transaction", string(singlePayload), "Mark Internet paid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	isErr, _ = callToolJSON(t, f, "tg-alice", "-100123456", "execute_pending_action", map[string]interface{}{
+		"actionId": stagedSingle.ID,
+	})
+	if !isErr {
+		t.Fatalf("expected staged update_transaction without opt-in to fail")
+	}
+	isErr, execSingleRes := callToolJSON(t, f, "tg-alice", "-100123456", "execute_pending_action", map[string]interface{}{
+		"actionId":            stagedSingle.ID,
+		"allowWithoutReceipt": true,
+	})
+	if isErr {
+		t.Fatalf("expected staged update_transaction with allowWithoutReceipt=true to succeed, got %v", execSingleRes)
+	}
+	inetAfter, _ := f.txRepo.GetByID(ctx, inet.ID, f.groupID)
+	if inetAfter.Status == nil || *inetAfter.Status != models.StatusPaid {
+		t.Fatalf("expected Internet to be PAID, got %+v", inetAfter)
+	}
+
+	// 5. Web REST isolation: JSON unmarshaling into UpdateTransactionRequest / TelegramPayBillRequest ignores allowWithoutReceipt
+	var webReq models.UpdateTransactionRequest
+	if err := json.Unmarshal([]byte(`{"status":"PAID","allowWithoutReceipt":true}`), &webReq); err != nil {
+		t.Fatal(err)
+	}
+	if webReq.AllowWithoutReceipt {
+		t.Fatalf("expected json:\"-\" on UpdateTransactionRequest.AllowWithoutReceipt")
+	}
+	phone, err := f.txRepo.Create(ctx, models.CreateTransactionRequest{
+		Type: models.TypeExpense, Category: "Utilities", Description: "Phone", Amount: 300, Date: "2026-05-15",
+	}, f.ownerID, f.ownerID, f.groupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, uErr := f.txRepo.Update(ctx, phone.ID, f.groupID, webReq); uErr == nil {
+		t.Fatalf("expected repository Update with REST-unmarshaled request without receipt to fail")
+	}
+	var slipReq models.TelegramPayBillRequest
+	if err := json.Unmarshal([]byte(`{"transactionId":"tx-1","allowWithoutReceipt":true}`), &slipReq); err != nil {
+		t.Fatal(err)
+	}
+	if slipReq.AllowWithoutReceipt {
+		t.Fatalf("expected json:\"-\" on TelegramPayBillRequest.AllowWithoutReceipt")
+	}
+}

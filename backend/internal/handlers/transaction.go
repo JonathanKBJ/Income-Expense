@@ -1043,6 +1043,8 @@ func (h *TransactionHandler) BatchUpdate(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
+	// Web REST endpoint strictly keeps receipt validation enforced
+	req.AllowWithoutReceipt = false
 
 	actor := &models.ActorContext{
 		UserID:    userID,

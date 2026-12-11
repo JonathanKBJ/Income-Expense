@@ -394,6 +394,12 @@ func (s *OpsService) BatchUpdateTransactions(ctx context.Context, actor *models.
 			continue
 		}
 
+		// Normalize status if provided before validating
+		if upd.Status != nil {
+			st := models.ExpenseStatus(strings.ToUpper(string(*upd.Status)))
+			upd.Status = &st
+		}
+
 		// Validate the update payload against the existing transaction
 		updateReq := models.UpdateTransactionRequest{
 			Amount:      upd.Amount,
@@ -405,6 +411,19 @@ func (s *OpsService) BatchUpdateTransactions(ctx context.Context, actor *models.
 		}
 		if err := middleware.ValidateUpdateRequest(&updateReq, target); err != nil {
 			return nil, fmt.Errorf("validation failed for %q: %w", target.Description, err)
+		}
+
+		needsReceipt := upd.Status != nil && *upd.Status == models.StatusPaid &&
+			target.Type == models.TypeExpense &&
+			(target.ReceiptImage == nil || *target.ReceiptImage == "")
+		if needsReceipt {
+			result.MissingReceiptCount++
+			result.MissingReceiptItems = append(result.MissingReceiptItems, target.Description)
+			if req.DryRun {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("⚠️ %q ยังไม่มีรูปสลิปแนบ (ส่งรูปสลิปเพื่อตัดบิล หรือยืนยันบันทึกแบบไม่แนบสลิปได้)", target.Description))
+			} else if !req.AllowWithoutReceipt {
+				return nil, fmt.Errorf("failed to update %q: receipt image is required to set expense status to PAID", target.Description)
+			}
 		}
 
 		newAmount := target.Amount
@@ -436,6 +455,9 @@ func (s *OpsService) BatchUpdateTransactions(ctx context.Context, actor *models.
 			OldAmount:      target.Amount,
 			NewAmount:      newAmount,
 			Delta:          delta,
+			OldStatus:      target.Status,
+			NewStatus:      upd.Status,
+			MissingReceipt: needsReceipt,
 			AnomalyWarning: anomaly,
 		}
 		if upd.Description != nil && *upd.Description != target.Description {
@@ -468,12 +490,13 @@ func (s *OpsService) BatchUpdateTransactions(ctx context.Context, actor *models.
 		}
 
 		updateReq := models.UpdateTransactionRequest{
-			Amount:      step.item.Amount,
-			Description: step.item.Description,
-			Category:    step.item.Category,
-			Date:        step.item.Date,
-			Status:      step.item.Status,
-			PaidAmount:  step.item.PaidAmount,
+			Amount:              step.item.Amount,
+			Description:         step.item.Description,
+			Category:            step.item.Category,
+			Date:                step.item.Date,
+			Status:              step.item.Status,
+			PaidAmount:          step.item.PaidAmount,
+			AllowWithoutReceipt: req.AllowWithoutReceipt,
 		}
 		updated, err := s.txRepo.Update(ctx, step.existing.ID, actor.GroupID, updateReq)
 		if err != nil {
@@ -481,8 +504,11 @@ func (s *OpsService) BatchUpdateTransactions(ctx context.Context, actor *models.
 		}
 		if updated != nil {
 			s.syncPaidTransition(ctx, &step.existing, updated, actor)
-			s.logActivity(ctx, actor.GroupID, actor.UserID, "UPDATE_TRANSACTION", "transaction", updated.ID,
-				fmt.Sprintf(`{"amount":%.2f,"type":"%s","category":"%s"}`, updated.Amount, updated.Type, updated.Category))
+			meta := fmt.Sprintf(`{"amount":%.2f,"type":"%s","category":"%s"}`, updated.Amount, updated.Type, updated.Category)
+			if step.diff.MissingReceipt && req.AllowWithoutReceipt {
+				meta = fmt.Sprintf(`{"amount":%.2f,"type":"%s","category":"%s","withoutReceipt":true}`, updated.Amount, updated.Type, updated.Category)
+			}
+			s.logActivity(ctx, actor.GroupID, actor.UserID, "UPDATE_TRANSACTION", "transaction", updated.ID, meta)
 		}
 	}
 
@@ -560,8 +586,9 @@ func (s *OpsService) PayPendingBillWithSync(ctx context.Context, actor *models.A
 
 	st := models.StatusPaid
 	updReq := models.UpdateTransactionRequest{
-		Status:     &st,
-		PaidAmount: &paidAmount,
+		Status:              &st,
+		PaidAmount:          &paidAmount,
+		AllowWithoutReceipt: req.AllowWithoutReceipt,
 	}
 	if req.ReceiptImage != "" {
 		rcpt := req.ReceiptImage
@@ -607,8 +634,9 @@ func (s *OpsService) PayPendingBillWithSync(ctx context.Context, actor *models.A
 		_ = s.mcpRepo.RecordSlipReference(ctx, actor.GroupID, req.SlipRefNo, updated.ID, paidAmount)
 	}
 
+	withoutRcpt := req.ReceiptImage == "" && (existing.ReceiptImage == nil || *existing.ReceiptImage == "") && req.AllowWithoutReceipt
 	s.logActivity(ctx, actor.GroupID, actor.UserID, "UPDATE_TRANSACTION", "transaction", updated.ID,
-		fmt.Sprintf(`{"amount":%.2f,"paidAmount":%.2f,"status":"PAID","source":"%s"}`, updated.Amount, paidAmount, actor.Source))
+		fmt.Sprintf(`{"amount":%.2f,"paidAmount":%.2f,"status":"PAID","source":"%s","withoutReceipt":%t}`, updated.Amount, paidAmount, actor.Source, withoutRcpt))
 
 	return updated, nil
 }

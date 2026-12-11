@@ -66,9 +66,10 @@ type TelegramPayBillRequest struct {
 	TelegramUserID     string  `json:"telegramUserId"`
 	TelegramChatID     string  `json:"telegramChatId,omitempty"`
 	AdjustAmountToPaid bool    `json:"adjustAmountToPaid,omitempty"`
-	PayeeName          string  `json:"payeeName,omitempty"`
-	BankName           string  `json:"bankName,omitempty"`
-	SlipRefNo          string  `json:"slipRefNo,omitempty"`
+	PayeeName           string  `json:"payeeName,omitempty"`
+	BankName            string  `json:"bankName,omitempty"`
+	SlipRefNo           string  `json:"slipRefNo,omitempty"`
+	AllowWithoutReceipt bool    `json:"-"` // Internal MCP opt-in flag; ignored by slip REST endpoint
 }
 
 // TelegramCreateTransactionRequest is sent by Cloudflare Worker to create a new transaction directly.

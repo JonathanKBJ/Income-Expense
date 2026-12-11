@@ -3,6 +3,7 @@ export interface Env {
   TELEGRAM_BOT_TOKEN: string;
   TELEGRAM_BOT_SECRET: string;
   GEMINI_API_KEY: string;
+  GEMINI_MODEL?: string; // Optional comma-separated Gemini model override (e.g. "gemini-3.5-flash-lite,gemini-3.8-flash")
   DEEPSEEK_API_KEY?: string;
   LLM_PROVIDER?: string; // "gemini" | "deepseek" | "auto"
   TELEGRAM_BOT_USERNAME?: string;
@@ -186,6 +187,8 @@ interface GeminiFunctionCall {
 
 interface GeminiPart {
   text?: string;
+  thought?: boolean;
+  thoughtSignature?: string;
   functionCall?: GeminiFunctionCall;
   functionResponse?: { name: string; response: Record<string, unknown> };
 }
@@ -200,6 +203,160 @@ interface GeminiApiResponse {
   error?: {
     message?: string;
   };
+}
+
+const DEFAULT_GEMINI_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-flash-lite-latest",
+  "gemini-3.8-flash",
+  "gemini-flash-latest",
+];
+
+function getGeminiModels(customModels?: string): string[] {
+  const custom = (customModels || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (custom.length === 0) return DEFAULT_GEMINI_MODELS;
+  const merged: string[] = [];
+  for (const m of [...custom, ...DEFAULT_GEMINI_MODELS]) {
+    if (!merged.includes(m)) merged.push(m);
+  }
+  return merged;
+}
+
+function extractGeminiText(parts?: GeminiPart[]): string {
+  if (!Array.isArray(parts)) return "";
+  return parts
+    .filter((p) => !p.thought && typeof p.text === "string")
+    .map((p) => p.text || "")
+    .join("")
+    .trim();
+}
+
+function translateErrorToThai(raw?: string): string {
+  const msg = (raw || "").trim();
+  if (!msg) return "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ กรุณาลองใหม่อีกครั้ง";
+
+  let itemPrefix = "";
+  let inner = msg;
+  const wrappedMatch = msg.match(/^(?:failed to (?:update|delete)|validation failed for)\s+"([^"]+)":\s*(.+)$/i);
+  if (wrappedMatch) {
+    itemPrefix = `รายการ "${wrappedMatch[1]}": `;
+    inner = wrappedMatch[2].trim();
+  }
+  const lower = inner.toLowerCase();
+
+  if (lower.includes("receipt image is required")) {
+    return (
+      `${itemPrefix}ยังไม่มีรูปสลิปแนบ จึงไม่สามารถตั้งสถานะเป็น "จ่ายแล้ว (PAID)" ได้\n` +
+      `💡 ส่งรูปสลิปเข้ามาในแชทเพื่อตัดบิล หรือสั่งให้ AI พรีวิวเพื่อกดยืนยันจ่ายแบบไม่แนบสลิปได้ครับ`
+    );
+  }
+  if (/[\u0E00-\u0E7F]/.test(inner)) {
+    return msg;
+  }
+  if (lower.includes("telegram account not linked") || lower.includes("not linked") || lower.includes("use /link")) {
+    return "บัญชีหรือแชทนี้ยังไม่ได้ผูกกับกลุ่ม กรุณาสร้างรหัสจากหน้าเว็บ (เมนู Group) แล้วส่ง /link TG-XXXXXX";
+  }
+  if (lower.includes("pending action has expired") || lower.includes("action expired")) {
+    return "คำสั่งรอยืนยันนี้หมดอายุแล้ว กรุณาสั่งให้บอททำรายการใหม่อีกครั้งครับ";
+  }
+  if (lower.includes("pending action not found")) {
+    return "ไม่พบคำสั่งรอยืนยันนี้ในกลุ่มที่ใช้งานอยู่ หรือคำสั่งถูกลบไปแล้ว";
+  }
+  if (lower.includes("action already") && (lower.includes("confirmed") || lower.includes("processed") || lower.includes("cancelled"))) {
+    if (lower.includes("cancelled")) {
+      return "คำสั่งนี้ถูกยกเลิกไปแล้วครับ";
+    }
+    return "คำสั่งนี้ถูกยืนยันหรือดำเนินการไปแล้ว ไม่สามารถทำซ้ำได้ครับ";
+  }
+  if (lower.includes("only the requester or group owner")) {
+    return "เฉพาะผู้ที่สั่งคำสั่งนี้หรือเจ้าของกลุ่ม (OWNER) เท่านั้นที่สามารถยืนยันหรือยกเลิกได้";
+  }
+  if (lower.includes("forbidden") || lower.includes("insufficient permissions") || lower.includes("role ")) {
+    if (lower.includes("write scope")) {
+      return "Token นี้มีสิทธิ์อ่านอย่างเดียว (read-only) ไม่สามารถแก้ไขข้อมูลได้";
+    }
+    if (lower.includes("owner")) {
+      return "สิทธิ์ไม่เพียงพอ ต้องเป็นเจ้าของกลุ่ม (OWNER) จึงจะทำรายการนี้ได้";
+    }
+    if (lower.includes("editor")) {
+      return "สิทธิ์ไม่เพียงพอ (ระดับ VIEWER ไม่สามารถแก้ไขข้อมูลได้ ต้องเป็น EDITOR ขึ้นไป)";
+    }
+    return "ไม่มีสิทธิ์ดำเนินการคำสั่งนี้ในกลุ่มปัจจุบัน";
+  }
+  if (lower.includes("transaction id") && lower.includes("not found")) {
+    return "ไม่พบรหัสรายการที่ระบุในกลุ่มนี้ กรุณาตรวจสอบรายการอีกครั้ง";
+  }
+  if (lower.includes("transaction not found")) {
+    return `${itemPrefix}ไม่พบรายการนี้ในระบบ (อาจถูกลบไปแล้ว)`;
+  }
+  if (lower.includes("only expense bills can be paid")) {
+    return "สามารถตัดจ่ายบิลได้เฉพาะรายการประเภท 'รายจ่าย (EXPENSE)' เท่านั้น";
+  }
+  if (lower.includes("cannot update status or paidamount on an income")) {
+    return `${itemPrefix}ไม่สามารถเปลี่ยนสถานะจ่ายแล้วหรือยอดชำระกับรายการ 'รายรับ (INCOME)' ได้`;
+  }
+  if (lower.includes("amount must be greater than 0")) {
+    return `${itemPrefix}จำนวนเงินต้องมากกว่า 0 บาท`;
+  }
+  if (lower.includes("paidamount must be >= 0")) {
+    return `${itemPrefix}ยอดที่ชำระต้องไม่ติดลบ`;
+  }
+  if (lower.includes("when status is 'paid', paidamount must be greater than 0")) {
+    return `${itemPrefix}เมื่อตั้งสถานะเป็นจ่ายแล้ว ยอดที่ชำระต้องมากกว่า 0 บาท`;
+  }
+  if (lower.includes("date must be in yyyy-mm-dd")) {
+    return `${itemPrefix}รูปแบบวันที่ไม่ถูกต้อง ต้องเป็น YYYY-MM-DD (เช่น 2026-05-15)`;
+  }
+  if (lower.includes("billingcycle must be in yyyy-mm")) {
+    return `${itemPrefix}รูปแบบรอบบิลไม่ถูกต้อง ต้องเป็น YYYY-MM (เช่น 2026-05)`;
+  }
+  if (lower.includes("status must be 'pending' or 'paid'")) {
+    return `${itemPrefix}สถานะต้องเป็น PENDING (รอจ่าย) หรือ PAID (จ่ายแล้ว) เท่านั้น`;
+  }
+  if (lower.includes("month must be between 1 and 12")) {
+    return "เดือนต้องอยู่ระหว่าง 1 ถึง 12";
+  }
+  if (lower.includes("year must be between")) {
+    return "ปี ค.ศ. ไม่ถูกต้อง";
+  }
+  if (lower.includes("duplicate update for transaction")) {
+    return "พบคำสั่งแก้ไขซ้ำซ้อนในรายการเดียวกัน กรุณาระบุแต่ละรายการเพียงครั้งเดียว";
+  }
+  if (lower.includes("each update item must specify")) {
+    return "กรุณาระบุชื่อรายการหรือรหัสรายการที่ต้องการแก้ไข";
+  }
+  if (lower.includes("updates must not be empty")) {
+    return "ยังไม่มีรายการที่ระบุให้แก้ไขหรือลบ";
+  }
+  if (lower.includes("cannot switch groups inside a group-bound chat")) {
+    return "ไม่สามารถสลับกลุ่มในแชทกลุ่มได้ กรุณาทักแชทส่วนตัวกับบอทเพื่อสลับกลุ่มครับ";
+  }
+  if (lower.includes("matching group not found")) {
+    return "ไม่พบกลุ่มที่ระบุในบัญชีของคุณ";
+  }
+  if (lower.includes("is no longer available to new users") || (lower.includes("models/") && lower.includes("not found"))) {
+    return "โมเดล AI ที่เรียกใช้งานถูกปิดให้บริการหรือชื่อโมเดลไม่ถูกต้อง กรุณาอัปเดตการตั้งค่าโมเดล";
+  }
+  if (lower.includes("quota exceeded") || lower.includes("resource_exhausted") || lower.includes("429") || lower.includes("rate limit")) {
+    return "โควต้าการใช้งาน AI เต็มชั่วคราว (Rate Limit) กรุณารอสักครู่แล้วลองใหม่อีกครั้ง";
+  }
+  if (lower.includes("overloaded") || lower.includes("503") || lower.includes("service unavailable")) {
+    return "เซิร์ฟเวอร์ AI หรือระบบหลังบ้านกำลังทำงานหนัก กรุณาลองใหม่อีกครั้งในอีกสักครู่";
+  }
+  if (lower.includes("timeout") || lower.includes("timed out") || lower.includes("network") || lower.includes("fetch failed")) {
+    return "การเชื่อมต่อเซิร์ฟเวอร์ใช้เวลานานเกินไปหรือขาดการเชื่อมต่อ กรุณาลองใหม่อีกครั้ง";
+  }
+  if (lower.includes("mcp http 401") || lower.includes("unauthorized") || lower.includes("invalid bot secret")) {
+    return "การยืนยันตัวตนกับเซิร์ฟเวอร์ไม่ผ่าน กรุณาตรวจสอบ TELEGRAM_BOT_SECRET";
+  }
+  if (lower.includes("failed to load") || lower.includes("failed to fetch") || lower.includes("failed to update") || lower.includes("failed to delete")) {
+    return `${itemPrefix}เกิดข้อผิดพลาดระหว่างอัปเดตข้อมูลในฐานข้อมูล กรุณาลองใหม่อีกครั้ง`;
+  }
+
+  return `${itemPrefix}ไม่สามารถดำเนินการได้ (${inner})`;
 }
 
 interface DeepSeekToolCall {
@@ -334,7 +491,7 @@ const AGENT_TOOLS: AgentToolSpec[] = [
   },
   {
     name: "update_transaction",
-    description: "Update a single transaction by transactionId.",
+    description: "Update a single transaction by transactionId (amount, description, category, date, status, paidAmount).",
     parameters: {
       type: "object",
       properties: {
@@ -343,6 +500,8 @@ const AGENT_TOOLS: AgentToolSpec[] = [
         description: { type: "string" },
         category: { type: "string" },
         date: { type: "string" },
+        status: { type: "string", description: "PENDING or PAID" },
+        paidAmount: { type: "number" },
       },
       required: ["transactionId"],
     },
@@ -366,6 +525,9 @@ const AGENT_TOOLS: AgentToolSpec[] = [
               amount: { type: "number" },
               description: { type: "string" },
               category: { type: "string" },
+              date: { type: "string" },
+              status: { type: "string", description: "PENDING or PAID" },
+              paidAmount: { type: "number" },
               delete: { type: "boolean" },
             },
           },
@@ -995,7 +1157,7 @@ async function handleLinkCommand(chatId: number, user: TelegramUser, code: strin
 
     const data = (await res.json()) as VerifyLinkApiResponse;
     if (!res.ok) {
-      const errMsg = data.error || "รหัสไม่ถูกต้องหรือหมดอายุแล้ว";
+      const errMsg = translateErrorToThai(data.error || "รหัสไม่ถูกต้องหรือหมดอายุแล้ว");
       await sendTelegramMessage(env, chatId, `❌ ผูกบัญชีไม่สำเร็จ: ${errMsg}`);
       return;
     }
@@ -1007,7 +1169,7 @@ async function handleLinkCommand(chatId: number, user: TelegramUser, code: strin
       `ตอนนี้คุณสามารถส่งรูปภาพสลิปเพื่อตัดบิล หรือพิมพ์สั่งงาน AI ในแชทนี้ได้ทันทีครับ ✨`;
     await sendTelegramSmart(env, chatId, successMsg, { parse_mode: "Markdown" });
   } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err);
+    const errMsg = translateErrorToThai(err instanceof Error ? err.message : String(err));
     await sendTelegramMessage(env, chatId, `❌ เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์: ${errMsg}`);
   }
 }
@@ -1064,7 +1226,7 @@ async function handlePhotoSlip(msg: TelegramMessage, env: Env): Promise<void> {
 
   try {
     const base64Data = await downloadSlipPhoto(msg.photo, env);
-    const parsedSlip = await parseSlipWithGemini(base64Data, env.GEMINI_API_KEY);
+    const parsedSlip = await parseSlipWithGemini(base64Data, env.GEMINI_API_KEY, env.GEMINI_MODEL);
     recordUsage(env, 1, 1, 0);
 
     if (parsedSlip.imageType === "CREDIT_STATEMENT") {
@@ -1224,7 +1386,7 @@ async function handlePhotoSlip(msg: TelegramMessage, env: Env): Promise<void> {
     });
   } catch (err: unknown) {
     console.error("Error processing slip:", err);
-    const errMsg = err instanceof Error ? err.message : "รูปภาพไม่ชัดเจน";
+    const errMsg = translateErrorToThai(err instanceof Error ? err.message : "รูปภาพไม่ชัดเจน");
     if (progressMsgId) {
       await editTelegramMessage(env, chatId, progressMsgId, `⚠️ ไม่สามารถอ่านสลิปได้: ${errMsg}`);
     } else {
@@ -1265,27 +1427,33 @@ async function handleCallbackQuery(cb: TelegramCallbackQuery, env: Env): Promise
     return;
   }
 
-  // 2. Staged Tier-2 Pending Action Confirm / Cancel
+  // 2. Staged Tier-2 Pending Action Confirm / Cancel (including voluntary no-receipt act:ok:nr:)
   if (data.startsWith("act:ok:")) {
-    const actionId = data.slice("act:ok:".length);
+    const allowWithoutReceipt = data.startsWith("act:ok:nr:");
+    const actionId = allowWithoutReceipt ? data.slice("act:ok:nr:".length) : data.slice("act:ok:".length);
     await answerCallbackQuery(env, cb.id, "กำลังดำเนินการ...");
+    const execArgs: Record<string, unknown> = { actionId };
+    if (allowWithoutReceipt) {
+      execArgs.allowWithoutReceipt = true;
+    }
     const res = await callMcpTool<{ previewText?: string; toolName?: string; result?: Record<string, unknown> }>(
       env,
       user.id,
       chatId,
       "execute_pending_action",
-      { actionId }
+      execArgs
     );
     if (!res.ok) {
-      await editTelegramMessage(env, chatId, messageId, `❌ ดำเนินการไม่สำเร็จ: ${res.error}`);
+      await editTelegramMessage(env, chatId, messageId, `❌ ดำเนินการไม่สำเร็จ: ${translateErrorToThai(res.error)}`);
       return;
     }
     const preview = res.data?.previewText || "ดำเนินการตามแผนเรียบร้อยแล้ว";
+    const noReceiptNote = allowWithoutReceipt ? "\n📝 บันทึกจ่ายแล้วแบบไม่แนบสลิปตามการยืนยันของผู้ใช้" : "";
     await editTelegramMessage(
       env,
       chatId,
       messageId,
-      `✅ *ดำเนินการสำเร็จ!*\n\n${preview}\n\n👤 ยืนยันโดย: @${user.username || user.first_name}`,
+      `✅ *ดำเนินการสำเร็จ!*\n\n${preview}${noReceiptNote}\n\n👤 ยืนยันโดย: @${user.username || user.first_name}`,
       { parse_mode: "Markdown" }
     );
     return;
@@ -1304,7 +1472,7 @@ async function handleCallbackQuery(cb: TelegramCallbackQuery, env: Env): Promise
         { actionId, receiptImage }
       );
       if (!res.ok) {
-        await editTelegramMessage(env, chatId, messageId, `❌ ตัดจ่ายรวมไม่สำเร็จ: ${res.error}`);
+        await editTelegramMessage(env, chatId, messageId, `❌ ตัดจ่ายรวมไม่สำเร็จ: ${translateErrorToThai(res.error)}`);
         return;
       }
       const preview = res.data?.previewText || "ตัดจ่ายรวมหลายบิลเรียบร้อยแล้ว";
@@ -1316,7 +1484,7 @@ async function handleCallbackQuery(cb: TelegramCallbackQuery, env: Env): Promise
         { parse_mode: "Markdown" }
       );
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : String(err);
+      const errMsg = translateErrorToThai(err instanceof Error ? err.message : String(err));
       await editTelegramMessage(env, chatId, messageId, `❌ ตัดจ่ายรวมไม่สำเร็จ: ${errMsg}`);
     }
     return;
@@ -1385,7 +1553,7 @@ async function handleCallbackQuery(cb: TelegramCallbackQuery, env: Env): Promise
         `👤 ดำเนินการโดย: @${user.username || user.first_name}${aliasNote}`;
       await editTelegramMessage(env, chatId, messageId, successText, { parse_mode: "Markdown" });
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : String(err);
+      const errMsg = translateErrorToThai(err instanceof Error ? err.message : String(err));
       await editTelegramMessage(env, chatId, messageId, `❌ ตัดจ่ายบิลไม่สำเร็จ: ${errMsg}`);
     }
     return;
@@ -1437,7 +1605,7 @@ async function handleCallbackQuery(cb: TelegramCallbackQuery, env: Env): Promise
         `👤 บันทึกโดย: @${user.username || user.first_name}`;
       await editTelegramMessage(env, chatId, messageId, successText, { parse_mode: "Markdown" });
     } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : String(err);
+      const errMsg = translateErrorToThai(err instanceof Error ? err.message : String(err));
       await editTelegramMessage(env, chatId, messageId, `❌ บันทึกรายการไม่สำเร็จ: ${errMsg}`);
     }
     return;
@@ -1488,12 +1656,52 @@ async function handleNaturalLanguageMessage(msg: TelegramMessage, promptText: st
       `1. ตอบเป็นภาษาไทยที่กระชับ อ่านง่าย ใส่ ฿ นำหน้ายอดเงิน\n` +
       `2. ห้ามเดาข้อมูลหรือ transactionId เอง ให้เรียก list_transactions / search_transactions ก่อนเสมอเมื่อผู้ใช้พูดถึงรายการหรือต้องการแก้ไข\n` +
       `3. สำหรับการโคลนเดือน, แก้ไข/ลบหลายรายการ, หรือซิงค์ยอดบัตร: ระบบจะบังคับโหมด dryRun=true เพื่อแสดงพรีวิวและปุ่มให้ผู้ใช้กดยืนยัน ห้ามบอกว่าทำเสร็จแล้วก่อนผู้ใช้กดยืนยัน\n` +
-      `4. เมื่อแก้ไขหลายรายการใน batch_update_transactions ให้ระบุ matchDescription หรือ transactionId ที่ได้จาก list_transactions ให้ชัดเจน`;
+      `4. เมื่อแก้ไขหลายรายการใน batch_update_transactions ให้ระบุ matchDescription หรือ transactionId ที่ได้จาก list_transactions ให้ชัดเจน\n` +
+      `5. หากผลพรีวิวระบุว่าขาดรูปสลิป (missingReceiptCount > 0 หรือ missingReceipt: true) ห้ามบอกว่าทำเสร็จแล้ว ให้แจ้งผู้ใช้เป็นภาษาไทยอย่างชัดเจนว่ารายการใดบ้างยังไม่มีสลิปแนบ และแนะนำว่าสามารถส่งรูปสลิปเข้ามาเพื่อตัดบิล หรือกดปุ่มยืนยันด้านล่างเพื่อบันทึกจ่ายแล้วแบบไม่แนบสลิปโดยสมัครใจได้`;
 
-    const stagedActions: Array<{ id: string; previewText: string }> = [];
+    const stagedActions: Array<{
+      id: string;
+      previewText: string;
+      requiresNoReceiptConfirm?: boolean;
+      missingReceiptItems?: string[];
+    }> = [];
 
     const executeToolForAgent = async (toolName: string, rawArgs: Record<string, unknown>): Promise<Record<string, unknown>> => {
       const args = { ...rawArgs };
+      const wantsPaidWithoutReceipt =
+        (toolName === "update_transaction" && String(args.status || "").toUpperCase() === "PAID") ||
+        (toolName === "pay_pending_bill" && !args.receiptImage);
+      if (wantsPaidWithoutReceipt) {
+        const safeArgs: Record<string, unknown> = { ...rawArgs };
+        delete safeArgs.allowWithoutReceipt;
+        const previewText = formatTier2Preview(toolName, safeArgs);
+        const staged = await callMcpTool<{ id: string }>(env, user.id, chatId, "stage_pending_action", {
+          toolName,
+          payload: safeArgs,
+          previewText,
+        });
+        if (staged.ok && staged.data?.id) {
+          stagedActions.push({
+            id: staged.data.id,
+            previewText,
+            requiresNoReceiptConfirm: true,
+          });
+          return {
+            staged: true,
+            stagedActionId: staged.data.id,
+            confirmationRequired: true,
+            missingReceipt: true,
+            previewText,
+            message:
+              "รายการนี้ยังไม่มีรูปสลิปแนบ แจ้งผู้ใช้ว่าสามารถส่งรูปสลิปเข้ามาเพื่อตัดบิล หรือกดปุ่มด้านล่างเพื่อยืนยันบันทึกเป็นจ่ายแล้วแบบไม่แนบสลิปโดยสมัครใจ",
+          };
+        }
+        return {
+          error: staged.error || "Failed to stage action",
+          thaiMessage: translateErrorToThai(staged.error),
+        };
+      }
+
       if (TIER2_STAGE_DIRECT_TOOLS.has(toolName)) {
         const previewText = formatTier2Preview(toolName, args);
         const staged = await callMcpTool<{ id: string }>(env, user.id, chatId, "stage_pending_action", {
@@ -1505,7 +1713,7 @@ async function handleNaturalLanguageMessage(msg: TelegramMessage, promptText: st
           stagedActions.push({ id: staged.data.id, previewText });
           return { staged: true, stagedActionId: staged.data.id, previewText, confirmationRequired: true };
         }
-        return { error: staged.error || "Failed to stage action" };
+        return { error: staged.error || "Failed to stage action", thaiMessage: translateErrorToThai(staged.error) };
       }
 
       if (TIER2_CONFIRM_TOOLS.has(toolName)) {
@@ -1528,9 +1736,10 @@ async function handleNaturalLanguageMessage(msg: TelegramMessage, promptText: st
         }
 
         args.dryRun = true;
+        delete args.allowWithoutReceipt;
         const previewRes = await callMcpTool<Record<string, unknown>>(env, user.id, chatId, toolName, args);
         if (!previewRes.ok) {
-          return { error: previewRes.error || "Tool failed" };
+          return { error: previewRes.error || "Tool failed", thaiMessage: translateErrorToThai(previewRes.error) };
         }
         const previewData = previewRes.data || {};
         const hasPlannedWork =
@@ -1539,15 +1748,38 @@ async function handleNaturalLanguageMessage(msg: TelegramMessage, promptText: st
           Number(previewData.deletedCount || 0) > 0;
 
         if (hasPlannedWork) {
+          const missingCount = Number(previewData.missingReceiptCount || 0);
+          const missingItems = Array.isArray(previewData.missingReceiptItems)
+            ? (previewData.missingReceiptItems as string[])
+            : [];
+          const cleanRawArgs: Record<string, unknown> = { ...rawArgs, dryRun: false };
+          delete cleanRawArgs.allowWithoutReceipt;
+
           const previewText = formatTier2Preview(toolName, previewData);
           const staged = await callMcpTool<{ id: string }>(env, user.id, chatId, "stage_pending_action", {
             toolName,
-            payload: { ...rawArgs, dryRun: false },
+            payload: cleanRawArgs,
             previewText,
           });
           if (staged.ok && staged.data?.id) {
-            stagedActions.push({ id: staged.data.id, previewText });
-            return { ...previewData, stagedActionId: staged.data.id, confirmationRequired: true };
+            stagedActions.push({
+              id: staged.data.id,
+              previewText,
+              requiresNoReceiptConfirm: missingCount > 0,
+              missingReceiptItems: missingItems,
+            });
+            return {
+              ...previewData,
+              stagedActionId: staged.data.id,
+              confirmationRequired: true,
+              ...(missingCount > 0
+                ? {
+                    missingReceiptWarning:
+                      `รายการต่อไปนี้ยังไม่มีรูปสลิปแนบ: ${missingItems.join(", ")} — ` +
+                      `แจ้งผู้ใช้ว่าสามารถส่งรูปสลิปเข้ามา หรือกดปุ่มยืนยันบันทึกแบบไม่แนบสลิปด้านล่างได้`,
+                  }
+                : {}),
+            };
           }
         }
         return previewData;
@@ -1555,7 +1787,7 @@ async function handleNaturalLanguageMessage(msg: TelegramMessage, promptText: st
 
       const res = await callMcpTool<Record<string, unknown>>(env, user.id, chatId, toolName, args);
       if (!res.ok) {
-        return { error: res.error || "Tool failed" };
+        return { error: res.error || "Tool failed", thaiMessage: translateErrorToThai(res.error) };
       }
       return res.data || {};
     };
@@ -1603,19 +1835,28 @@ async function handleNaturalLanguageMessage(msg: TelegramMessage, promptText: st
 
     if (stagedActions.length > 0) {
       const latest = stagedActions[stagedActions.length - 1];
-      sendOpts.reply_markup = {
-        inline_keyboard: [
-          [
-            { text: "✅ ยืนยันดำเนินการ", callback_data: `act:ok:${latest.id}` },
-            { text: "❌ ยกเลิก", callback_data: `act:no:${latest.id}` },
+      if (latest.requiresNoReceiptConfirm) {
+        sendOpts.reply_markup = {
+          inline_keyboard: [
+            [{ text: "✅ ยืนยันจ่ายแล้ว (ไม่แนบสลิป)", callback_data: `act:ok:nr:${latest.id}` }],
+            [{ text: "❌ ยกเลิก (จะส่งสลิปแทน)", callback_data: `act:no:${latest.id}` }],
           ],
-        ],
-      };
+        };
+      } else {
+        sendOpts.reply_markup = {
+          inline_keyboard: [
+            [
+              { text: "✅ ยืนยันดำเนินการ", callback_data: `act:ok:${latest.id}` },
+              { text: "❌ ยกเลิก", callback_data: `act:no:${latest.id}` },
+            ],
+          ],
+        };
+      }
     }
 
     await sendTelegramSmart(env, chatId, replyText, sendOpts);
   } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err);
+    const errMsg = translateErrorToThai(err instanceof Error ? err.message : String(err));
     if (progressMsgId) {
       await editTelegramMessage(env, chatId, progressMsgId, `⚠️ เกิดข้อผิดพลาด: ${errMsg}`);
     } else {
@@ -1637,9 +1878,27 @@ function formatTier2Preview(toolName: string, data: Record<string, unknown>): st
       if (c.action === "DELETE") {
         return `• ลบ ${c.description} (฿${Number(c.oldAmount || 0).toLocaleString()})`;
       }
-      return `• ${c.description}: ฿${Number(c.oldAmount || 0).toLocaleString()} → ฿${Number(c.newAmount || 0).toLocaleString()}`;
+      const statusPart = c.newStatus
+        ? ` [สถานะ: ${c.newStatus === "PAID" ? "จ่ายแล้ว" : String(c.newStatus)}]`
+        : "";
+      const rcptWarn = c.missingReceipt ? " ⚠️ ไม่มีสลิป" : "";
+      return `• ${c.description}: ฿${Number(c.oldAmount || 0).toLocaleString()} → ฿${Number(c.newAmount || 0).toLocaleString()}${statusPart}${rcptWarn}`;
     });
-    return `แก้ไข/ลบ ${changes.length} รายการ (รอบ ${data.year}-${String(data.month).padStart(2, "0")}):\n${lines.join("\n")}`;
+    const missingCount = Number(data.missingReceiptCount || 0);
+    const missingItems = Array.isArray(data.missingReceiptItems) ? (data.missingReceiptItems as string[]) : [];
+    const missingFooter =
+      missingCount > 0
+        ? `\n⚠️ ยังไม่มีรูปสลิปแนบ ${missingCount} รายการ (${missingItems.join(", ")})`
+        : "";
+    return `แก้ไข/ลบ ${changes.length} รายการ (รอบ ${data.year}-${String(data.month).padStart(2, "0")}):\n${lines.join("\n")}${missingFooter}`;
+  }
+  if (toolName === "update_transaction") {
+    const amtTxt = data.amount !== undefined ? ` ยอด ฿${Number(data.amount).toLocaleString()}` : "";
+    const statusTxt = data.status ? ` สถานะ: ${String(data.status).toUpperCase() === "PAID" ? "จ่ายแล้ว (ไม่แนบสลิป)" : String(data.status)}` : "";
+    return `อัพเดทรายการ (${data.transactionId})${amtTxt}${statusTxt}`;
+  }
+  if (toolName === "pay_pending_bill") {
+    return `ตัดจ่ายบิล (${data.transactionId}) แบบไม่แนบสลิป`;
   }
   if (toolName === "delete_transactions") {
     return `ลบรายการจำนวน ${data.deletedCount || 0} รายการ`;
@@ -1768,7 +2027,7 @@ async function handleVoiceMessage(msg: TelegramMessage, env: Env): Promise<void>
   try {
     const base64Audio = await downloadTelegramFileById(audio.file_id, env);
     const mimeType = audio.mime_type || "audio/ogg";
-    const transcript = await transcribeVoiceWithGemini(base64Audio, mimeType, env.GEMINI_API_KEY);
+    const transcript = await transcribeVoiceWithGemini(base64Audio, mimeType, env.GEMINI_API_KEY, env.GEMINI_MODEL);
     recordUsage(env, 1, 1, 0);
 
     if (progressMsgId) {
@@ -1787,7 +2046,7 @@ async function handleVoiceMessage(msg: TelegramMessage, env: Env): Promise<void>
     });
     await handleNaturalLanguageMessage(msg, transcript, env);
   } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err);
+    const errMsg = translateErrorToThai(err instanceof Error ? err.message : String(err));
     if (progressMsgId) {
       await editTelegramMessage(env, chatId, progressMsgId, `⚠️ ไม่สามารถถอดเสียงได้: ${errMsg}`);
     } else {
@@ -1796,8 +2055,13 @@ async function handleVoiceMessage(msg: TelegramMessage, env: Env): Promise<void>
   }
 }
 
-async function transcribeVoiceWithGemini(base64Audio: string, mimeType: string, apiKey: string): Promise<string> {
-  const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash"];
+async function transcribeVoiceWithGemini(
+  base64Audio: string,
+  mimeType: string,
+  apiKey: string,
+  customModels?: string
+): Promise<string> {
+  const modelsToTry = getGeminiModels(customModels);
   const body = {
     contents: [
       {
@@ -1814,23 +2078,30 @@ async function transcribeVoiceWithGemini(base64Audio: string, mimeType: string, 
         ],
       },
     ],
-    generationConfig: { temperature: 0.1 },
   };
 
   let lastErr = "";
   for (const model of modelsToTry) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const data = (await res.json()) as GeminiApiResponse;
-    if (res.ok) {
-      const txt = data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim();
-      if (txt) return txt;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json()) as GeminiApiResponse;
+      if (res.ok) {
+        const txt = extractGeminiText(data.candidates?.[0]?.content?.parts);
+        if (txt) return txt;
+        lastErr = `Model ${model} returned empty transcript`;
+      } else {
+        lastErr = data.error?.message || `Gemini audio HTTP ${res.status}`;
+      }
+      console.warn(`Voice transcription failed for ${model}: ${lastErr}`);
+    } catch (err: unknown) {
+      lastErr = err instanceof Error ? err.message : String(err);
+      console.warn(`Voice transcription request error for ${model}: ${lastErr}`);
     }
-    lastErr = data.error?.message || `Gemini audio HTTP ${res.status}`;
   }
   throw new Error(lastErr || "Voice transcription failed");
 }
@@ -1849,7 +2120,7 @@ async function runAgentWithConfiguredProvider(
   }
 
   try {
-    return await callGeminiAgent(systemPrompt, history, userText, env.GEMINI_API_KEY, execTool);
+    return await callGeminiAgent(systemPrompt, history, userText, env.GEMINI_API_KEY, execTool, env.GEMINI_MODEL);
   } catch (geminiErr: unknown) {
     if (env.DEEPSEEK_API_KEY && provider !== "gemini") {
       console.warn("Gemini agent failed, falling back to DeepSeek API:", geminiErr);
@@ -1864,7 +2135,8 @@ async function callGeminiAgent(
   history: ChatMemoryTurn[],
   userText: string,
   apiKey: string,
-  execTool: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>
+  execTool: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>,
+  customModels?: string
 ): Promise<string> {
   const contents: Array<{ role: string; parts: GeminiPart[] }> = [];
   for (const h of history) {
@@ -1875,7 +2147,7 @@ async function callGeminiAgent(
   }
   contents.push({ role: "user", parts: [{ text: userText }] });
 
-  const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  const modelsToTry = getGeminiModels(customModels);
   let activeModel = modelsToTry[0];
 
   for (let step = 0; step < 5; step++) {
@@ -1891,25 +2163,30 @@ async function callGeminiAgent(
           })),
         },
       ],
-      generationConfig: { temperature: 0.2 },
     };
 
     let data: GeminiApiResponse | null = null;
     let lastErr = "";
     for (const model of step === 0 ? modelsToTry : [activeModel]) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const json = (await res.json()) as GeminiApiResponse;
-      if (res.ok && json.candidates?.[0]?.content?.parts) {
-        activeModel = model;
-        data = json;
-        break;
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const json = (await res.json()) as GeminiApiResponse;
+        if (res.ok && json.candidates?.[0]?.content?.parts) {
+          activeModel = model;
+          data = json;
+          break;
+        }
+        lastErr = json.error?.message || `Gemini HTTP ${res.status}`;
+        console.warn(`Gemini agent failed for ${model}: ${lastErr}`);
+      } catch (err: unknown) {
+        lastErr = err instanceof Error ? err.message : String(err);
+        console.warn(`Gemini agent request error for ${model}: ${lastErr}`);
       }
-      lastErr = json.error?.message || `Gemini HTTP ${res.status}`;
     }
 
     if (!data) {
@@ -1921,7 +2198,7 @@ async function callGeminiAgent(
 
     const fnCalls = parts.filter((p) => p.functionCall).map((p) => p.functionCall!);
     if (fnCalls.length === 0) {
-      const reply = parts.map((p) => p.text || "").join("").trim();
+      const reply = extractGeminiText(parts);
       return reply || "ดำเนินการเรียบร้อยครับ";
     }
 
@@ -2015,9 +2292,10 @@ async function callDeepSeekAgent(
  */
 async function parseSlipWithGemini(
   base64Image: string,
-  apiKey: string
+  apiKey: string,
+  customModels?: string
 ): Promise<ParsedSlipInfo> {
-  const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"];
+  const modelsToTry = getGeminiModels(customModels);
   const prompt = `Analyze this Thai financial image: it can be EITHER a bank transfer/payment slip ("TRANSFER_SLIP") OR a credit card / loan app statement summary screenshot ("CREDIT_STATEMENT").
 Extract the details as pure JSON without markdown backticks.
 Schema:
@@ -2058,8 +2336,7 @@ Rules:
       },
     ],
     generationConfig: {
-      temperature: 0.1,
-      response_mime_type: "application/json",
+      responseMimeType: "application/json",
     },
   };
 
@@ -2077,12 +2354,14 @@ Rules:
       const data = (await res.json()) as GeminiApiResponse;
       if (!res.ok) {
         lastError = data.error?.message || `Model ${model} returned error`;
+        console.warn(`Slip parse failed for ${model}: ${lastError}`);
         continue;
       }
 
-      const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      const rawJson = extractGeminiText(data.candidates?.[0]?.content?.parts);
       if (!rawJson) {
         lastError = `Model ${model} returned empty response`;
+        console.warn(`Slip parse empty for ${model}`);
         continue;
       }
 
@@ -2114,6 +2393,7 @@ Rules:
       };
     } catch (err: unknown) {
       lastError = err instanceof Error ? err.message : String(err);
+      console.warn(`Slip parse request error for ${model}: ${lastError}`);
     }
   }
 
@@ -2165,7 +2445,7 @@ async function handleUsageCommand(chatId: number, env: Env): Promise<void> {
 
     await sendTelegramSmart(env, chatId, usageText, { parse_mode: "Markdown" });
   } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err);
+    const errMsg = translateErrorToThai(err instanceof Error ? err.message : String(err));
     await sendTelegramMessage(env, chatId, `⚠️ ไม่สามารถดึงข้อมูลโควต้าได้: ${errMsg}`);
   }
 }
@@ -2232,7 +2512,7 @@ async function handlePendingBillsCommand(chatId: number, user: TelegramUser, env
 
     await sendTelegramSmart(env, chatId, text, { parse_mode: "Markdown" });
   } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err);
+    const errMsg = translateErrorToThai(err instanceof Error ? err.message : String(err));
     await sendTelegramMessage(env, chatId, `⚠️ ไม่สามารถดึงรายการบิลรอจ่ายได้: ${errMsg}`);
   }
 }

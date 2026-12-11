@@ -468,7 +468,7 @@ func (r *TransactionRepository) Update(ctx context.Context, id, groupID string, 
 		hasNewReceipt := req.ReceiptImage != nil && *req.ReceiptImage != ""
 		hasExistingReceipt := existing.ReceiptImage != nil && *existing.ReceiptImage != ""
 
-		if !hasNewReceipt && !hasExistingReceipt {
+		if !hasNewReceipt && !hasExistingReceipt && !req.AllowWithoutReceipt {
 			return nil, fmt.Errorf("receipt image is required to set expense status to PAID")
 		}
 
