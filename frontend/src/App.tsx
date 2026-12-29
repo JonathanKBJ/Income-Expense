@@ -2,7 +2,7 @@ import { useEffect, useState, useMemo } from "react";
 import { ConfigProvider, theme, Switch, Segmented, Space, Tooltip } from "antd";
 import enUS from "antd/locale/en_US";
 import thTH from "antd/locale/th_TH";
-import { MoonOutlined, SunOutlined } from "@ant-design/icons";
+import { MoonOutlined, SunOutlined, LoadingOutlined, ReloadOutlined } from "@ant-design/icons";
 import { useAuth } from "./contexts/AuthContext";
 import { useLanguage } from "./contexts/LanguageContext";
 import { useTheme } from "./contexts/ThemeContext";
@@ -22,7 +22,7 @@ import AdminPanel from "./components/AdminPanel";
 import AnnualDashboard from "./components/AnnualDashboard";
 import CreditTracker from "./components/CreditTracker";
 import { Analytics } from "@vercel/analytics/react";
-import { AUTH_EXPIRED_EVENT } from "./api/client";
+import { AUTH_EXPIRED_EVENT, BACKEND_WAKING_EVENT, warmUpBackend } from "./api/client";
 import * as api from "./api/transactions";
 import "./App.css";
 
@@ -42,7 +42,7 @@ const getAntdTheme = (isDark: boolean) => ({
 // ─── Authenticated shell ──────────────────────────────────────────────────────
 // Rendered only when isAuthenticated is true, so useTransactions never fires
 // on the login page and cannot trigger a 401 → reload loop.
-function AuthenticatedApp() {
+function AuthenticatedApp({ isBackendWaking }: { isBackendWaking: boolean }) {
   const { t, language, setLanguage } = useLanguage();
   const { toggleTheme, isDark } = useTheme();
   const { groupInfo, activeGroup, myGroups } = useAuth();
@@ -61,6 +61,7 @@ function AuthenticatedApp() {
     transactions,
     summary,
     loading,
+    isRefreshingFromCache,
     error,
     month,
     year,
@@ -73,7 +74,7 @@ function AuthenticatedApp() {
     removeBatch,
     refresh,
     momChanges,
-  } = useTransactions();
+  } = useTransactions(activeGroup?.id);
 
   useEffect(() => {
     localStorage.setItem("active_page", activePage);
@@ -83,14 +84,7 @@ function AuthenticatedApp() {
     localStorage.setItem("annual_year", annualYear.toString());
   }, [annualYear]);
 
-  // Refresh transactions when switching groups
-  useEffect(() => {
-    if (activeGroup?.id) {
-      refresh();
-    }
-  }, [activeGroup?.id]);
-
-  // Poll for new data every 30s when in a multi-member group
+  // Poll for new data every 3m when in a multi-member group
   const isMultiMember = groupInfo && groupInfo.memberCount > 1;
   useEffect(() => {
     if (!isMultiMember) return;
@@ -194,16 +188,46 @@ function AuthenticatedApp() {
       </header>
 
       <main className="app-main">
+        {isBackendWaking ? (
+          <div className="server-status-banner is-waking" role="status">
+            <LoadingOutlined spin />
+            <span>{t.common.serverWaking}</span>
+          </div>
+        ) : (
+          isRefreshingFromCache &&
+          !error && (
+            <div className="server-status-banner is-syncing" role="status">
+              <LoadingOutlined spin />
+              <span>{t.common.syncingCachedData}</span>
+            </div>
+          )
+        )}
         {activePage === "dashboard" && (
           <>
             {error && (
               <div className="global-error" id="global-error">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="15" y1="9" x2="9" y2="15" />
-                  <line x1="9" y1="9" x2="15" y2="15" />
-                </svg>
-                {error}
+                <div className="global-error-content">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="12" cy="12" r="10" />
+                    <line x1="15" y1="9" x2="9" y2="15" />
+                    <line x1="9" y1="9" x2="15" y2="15" />
+                  </svg>
+                  <span>
+                    {error === "Failed to fetch" ||
+                    error === "Network error" ||
+                    error.toLowerCase().includes("networkerror")
+                      ? t.common.serverUnreachable
+                      : error}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="global-error-retry"
+                  onClick={() => refresh()}
+                >
+                  <ReloadOutlined />
+                  <span>{t.common.retry}</span>
+                </button>
               </div>
             )}
             <Dashboard summary={summary} transactions={transactions} month={month} year={year} />
@@ -254,11 +278,22 @@ function AuthenticatedApp() {
 // ─── Root ─────────────────────────────────────────────────────────────────────
 export default function App() {
   const { isAuthenticated, logout } = useAuth();
-  const { language } = useLanguage();
+  const { language, t } = useLanguage();
   const { isDark } = useTheme();
   const [authView, setAuthView] = useState<"login" | "register">("login");
+  const [isBackendWaking, setIsBackendWaking] = useState(false);
 
   const antdThemeConfig = useMemo(() => getAntdTheme(isDark), [isDark]);
+
+  useEffect(() => {
+    const handleWaking = (event: Event) => {
+      const custom = event as CustomEvent<{ waking?: boolean }>;
+      setIsBackendWaking(Boolean(custom.detail?.waking));
+    };
+    window.addEventListener(BACKEND_WAKING_EVENT, handleWaking);
+    warmUpBackend();
+    return () => window.removeEventListener(BACKEND_WAKING_EVENT, handleWaking);
+  }, []);
 
   // Listen for token-expiry events dispatched by apiFetch (401 responses).
   // Calling logout() updates AuthContext state which re-renders to the login view
@@ -275,6 +310,12 @@ export default function App() {
         <div className="app guest">
           <div className="bg-blob blob-1" />
           <div className="bg-blob blob-2" />
+          {isBackendWaking && (
+            <div className="server-status-banner is-waking guest-wake-banner" role="status">
+              <LoadingOutlined spin />
+              <span>{t.common.serverWaking}</span>
+            </div>
+          )}
           {authView === "login" ? (
             <Login onRegisterClick={() => setAuthView("register")} />
           ) : (
@@ -291,7 +332,7 @@ export default function App() {
 
   return (
     <ConfigProvider theme={antdThemeConfig} locale={language === "th" ? thTH : enUS}>
-      <AuthenticatedApp />
+      <AuthenticatedApp isBackendWaking={isBackendWaking} />
       <Analytics />
     </ConfigProvider>
   );

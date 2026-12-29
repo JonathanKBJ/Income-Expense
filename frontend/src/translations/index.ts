@@ -26,6 +26,10 @@ export interface TranslationKeys {
     back: string;
     loading: string;
     refresh: string;
+    retry: string;
+    serverWaking: string;
+    syncingCachedData: string;
+    serverUnreachable: string;
     select: string;
     all: string;
     actions: string;
@@ -484,6 +488,10 @@ export const translations: Record<Language, TranslationKeys> = {
       back: "Back",
       loading: "Loading",
       refresh: "Refresh",
+      retry: "Retry",
+      serverWaking: "Waking up the server (Render Free). This may take 15–30 seconds...",
+      syncingCachedData: "Showing cached data while syncing latest updates...",
+      serverUnreachable: "Could not reach the server (it may still be waking up). Please try again.",
       select: "Select",
       all: "All",
       actions: "Actions",
@@ -943,6 +951,10 @@ export const translations: Record<Language, TranslationKeys> = {
       back: "กลับ",
       loading: "กำลังโหลด",
       refresh: "รีเฟรช",
+      retry: "ลองใหม่",
+      serverWaking: "กำลังปลุกเซิร์ฟเวอร์ (Render Free) อาจใช้เวลาประมาณ 15–30 วินาที กรุณารอสักครู่...",
+      syncingCachedData: "แสดงข้อมูลล่าสุดที่บันทึกไว้ กำลังอัปเดตข้อมูลใหม่...",
+      serverUnreachable: "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ (เซิร์ฟเวอร์อาจกำลังเริ่มทำงาน) กรุณาลองใหม่อีกครั้ง",
       select: "เลือก",
       all: "ทั้งหมด",
       actions: "จัดการ",

@@ -7,6 +7,7 @@ import {
   type GroupInfo,
   type GroupSummary,
 } from "../api/group";
+import { clearTransactionCache } from "../api/client";
 
 interface User {
   id: string;
@@ -139,6 +140,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [token, refreshMyGroups]);
 
   const login = (newToken: string, newUser: User) => {
+    clearTransactionCache();
     setToken(newToken);
     setUser(newUser);
     localStorage.setItem("auth_token", newToken);
@@ -148,6 +150,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
+    clearTransactionCache();
     setToken(null);
     setUser(null);
     setGroupInfo(null);

@@ -40,10 +40,11 @@ func main() {
 	log.Println("Connected to Turso database")
 
 	// Run schema migration
+	migrateStart := time.Now()
 	if err := db.Migrate(); err != nil {
 		log.Fatalf("Failed to run database migration: %v", err)
 	}
-	log.Println("Database migration completed")
+	log.Printf("Database migration completed in %s", time.Since(migrateStart).Round(time.Millisecond))
 
 	// Initialize layers: Repository → Service → Handler → Router
 	userRepo := repository.NewUserRepository(db.DB) // Access underlying *sql.DB

@@ -8,6 +8,18 @@ import (
 	"github.com/google/uuid"
 )
 
+// currentSchemaVersion must be incremented whenever adding a table, column,
+// index, backfill, or default seed inside Migrate().
+const currentSchemaVersion = 1
+
+const createSchemaMetaTable = `
+CREATE TABLE IF NOT EXISTS schema_meta (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    version    INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+`
+
 const createUsersTable = `
 CREATE TABLE IF NOT EXISTS users (
     id            TEXT PRIMARY KEY,
@@ -473,6 +485,12 @@ func (d *DB) Migrate() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	// Fast path: skip ~85-90 DDL/ALTER/seed round-trips when schema version is already current.
+	var existingVersion int
+	if err := d.QueryRowContext(ctx, `SELECT version FROM schema_meta WHERE id = 1`).Scan(&existingVersion); err == nil && existingVersion >= currentSchemaVersion {
+		return nil
+	}
+
 	// Create new tables
 	tables := []struct {
 		name string
@@ -714,6 +732,18 @@ func (d *DB) Migrate() error {
 	// Seed default categories for NULL group (global defaults or template)
 	if err := d.seedCategories(ctx); err != nil {
 		return fmt.Errorf("failed to seed default categories: %w", err)
+	}
+
+	// Record completed schema version so subsequent cold starts skip full migration.
+	if _, err := d.ExecContext(ctx, createSchemaMetaTable); err != nil {
+		return fmt.Errorf("failed to create schema_meta table: %w", err)
+	}
+	if _, err := d.ExecContext(ctx, `
+		INSERT INTO schema_meta (id, version, updated_at)
+		VALUES (1, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at
+	`, currentSchemaVersion, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return fmt.Errorf("failed to record schema version: %w", err)
 	}
 
 	return nil

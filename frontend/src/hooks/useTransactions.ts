@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { message } from "antd";
 import { useLanguage } from "../contexts/LanguageContext";
+import { TX_CACHE_PREFIX } from "../api/client";
 import type {
   CompactTransaction,
   CreateTransactionRequest,
@@ -10,6 +11,92 @@ import type {
   UpdateTransactionRequest,
 } from "../types/transaction";
 import * as api from "../api/transactions";
+
+const MAX_CACHE_ENTRIES = 6;
+
+interface CachedTransactionsPayload {
+  transactions: Transaction[];
+  summary: TransactionSummary;
+  prevMonthTransactions: CompactTransaction[];
+  cachedAt: number;
+}
+
+function buildCacheKey(month: number, year: number, groupId?: string | null): string | null {
+  try {
+    const rawUser = localStorage.getItem("auth_user");
+    if (!rawUser) return null;
+    const parsed = JSON.parse(rawUser) as { id?: string };
+    if (!parsed?.id) return null;
+    const resolvedGroup = groupId || localStorage.getItem("active_group_id") || "default";
+    return `${TX_CACHE_PREFIX}${parsed.id}:${resolvedGroup}:${year}-${month}`;
+  } catch {
+    return null;
+  }
+}
+
+function stripReceipts(txs: Transaction[]): Transaction[] {
+  return txs.map((tx) => ({ ...tx, receiptImage: undefined }));
+}
+
+function readCache(key: string | null): CachedTransactionsPayload | null {
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedTransactionsPayload;
+    if (!Array.isArray(parsed?.transactions) || !parsed?.summary) return null;
+    return {
+      transactions: parsed.transactions,
+      summary: parsed.summary,
+      prevMonthTransactions: Array.isArray(parsed.prevMonthTransactions)
+        ? parsed.prevMonthTransactions
+        : [],
+      cachedAt: typeof parsed.cachedAt === "number" ? parsed.cachedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(
+  key: string | null,
+  transactions: Transaction[],
+  summary: TransactionSummary,
+  prevMonthTransactions: CompactTransaction[]
+): void {
+  if (!key) return;
+  try {
+    const payload: CachedTransactionsPayload = {
+      transactions: stripReceipts(transactions),
+      summary,
+      prevMonthTransactions,
+      cachedAt: Date.now(),
+    };
+    localStorage.setItem(key, JSON.stringify(payload));
+
+    const entries: Array<{ key: string; cachedAt: number }> = [];
+    for (const k of Object.keys(localStorage)) {
+      if (!k.startsWith(TX_CACHE_PREFIX)) continue;
+      let ts = 0;
+      try {
+        const parsed = JSON.parse(localStorage.getItem(k) || "{}") as { cachedAt?: number };
+        ts = typeof parsed.cachedAt === "number" ? parsed.cachedAt : 0;
+      } catch {
+        ts = 0;
+      }
+      entries.push({ key: k, cachedAt: ts });
+    }
+    if (entries.length > MAX_CACHE_ENTRIES) {
+      entries.sort((a, b) => a.cachedAt - b.cachedAt);
+      const excess = entries.length - MAX_CACHE_ENTRIES;
+      for (let i = 0; i < excess; i++) {
+        localStorage.removeItem(entries[i].key);
+      }
+    }
+  } catch {
+    // Ignore quota or storage errors; live data remains in memory.
+  }
+}
 
 /**
  * Compute the previous month/year given a current month and year.
@@ -92,6 +179,7 @@ interface UseTransactionsReturn {
   transactions: Transaction[];
   summary: TransactionSummary;
   loading: boolean;
+  isRefreshingFromCache: boolean;
   error: string | null;
   month: number;
   year: number;
@@ -117,11 +205,13 @@ const defaultSummary: TransactionSummary = {
  * and all CRUD operations. Acts as the central state manager for the app.
  *
  * Performance optimizations:
+ * - Stale-while-revalidate cache in localStorage (receiptImage stripped, max 6 entries)
+ *   renders last-known totals instantly while refreshing live data in the background.
  * - Previous month uses a lightweight "compact" endpoint (no receipt images, no JOINs).
  * - Create/Update/Delete use optimistic UI updates — local state is updated immediately
  *   after the API call succeeds, avoiding a full re-fetch. Falls back to full refresh on error.
  */
-export function useTransactions(): UseTransactionsReturn {
+export function useTransactions(groupId?: string | null): UseTransactionsReturn {
   const { t } = useLanguage();
   const [month, setMonth] = useState(() => {
     const saved = localStorage.getItem("filter_month");
@@ -134,45 +224,96 @@ export function useTransactions(): UseTransactionsReturn {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [summary, setSummary] = useState<TransactionSummary>(defaultSummary);
   const [loading, setLoading] = useState(true);
+  const [isRefreshingFromCache, setIsRefreshingFromCache] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Previous month transactions for MoM comparison (compact format)
   const [prevMonthTransactions, setPrevMonthTransactions] = useState<CompactTransaction[]>([]);
+  const prevMonthRef = useRef<CompactTransaction[]>([]);
+  const cacheKeyRef = useRef<string | null>(null);
+  const requestIdRef = useRef(0);
 
   const momChanges = useMemo(
     () => computeMomChanges(transactions, prevMonthTransactions),
     [transactions, prevMonthTransactions]
   );
 
+  const fetchForPeriod = useCallback(
+    async (
+      targetMonth: number,
+      targetYear: number,
+      targetGroupId: string | null | undefined,
+      hasCache: boolean
+    ) => {
+      const reqId = ++requestIdRef.current;
+      const cacheKey = buildCacheKey(targetMonth, targetYear, targetGroupId);
+      cacheKeyRef.current = cacheKey;
+
+      if (hasCache) {
+        setLoading(false);
+        setIsRefreshingFromCache(true);
+      } else {
+        setLoading(true);
+        setIsRefreshingFromCache(false);
+      }
+      setError(null);
+
+      try {
+        const prev = getPreviousMonth(targetMonth, targetYear);
+        const [data, prevData] = await Promise.all([
+          api.getTransactions(targetMonth, targetYear),
+          api.getTransactionsCompact(prev.month, prev.year),
+        ]);
+        if (reqId !== requestIdRef.current) return;
+        setTransactions(data.transactions);
+        setSummary(data.summary);
+        setPrevMonthTransactions(prevData.transactions);
+        prevMonthRef.current = prevData.transactions;
+        writeCache(cacheKey, data.transactions, data.summary, prevData.transactions);
+      } catch (err) {
+        if (reqId !== requestIdRef.current) return;
+        setError(err instanceof Error ? err.message : "Failed to fetch");
+      } finally {
+        if (reqId === requestIdRef.current) {
+          setLoading(false);
+          setIsRefreshingFromCache(false);
+        }
+      }
+    },
+    []
+  );
+
   /**
    * Full refresh — fetches current month (full) + previous month (compact) in parallel.
-   * Called on month/year change or as fallback after a failed CRUD operation.
+   * Called on retry, polling, or as fallback after a failed CRUD operation.
    */
   const refresh = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const prev = getPreviousMonth(month, year);
-      const [data, prevData] = await Promise.all([
-        api.getTransactions(month, year),
-        api.getTransactionsCompact(prev.month, prev.year),
-      ]);
-      setTransactions(data.transactions);
-      setSummary(data.summary);
-      setPrevMonthTransactions(prevData.transactions);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to fetch");
-    } finally {
-      setLoading(false);
-    }
-  }, [month, year]);
+    const cacheKey = buildCacheKey(month, year, groupId);
+    await fetchForPeriod(month, year, groupId, Boolean(readCache(cacheKey)));
+  }, [fetchForPeriod, month, year, groupId]);
 
-  // Fetch when month/year changes
+  // Hydrate from cache (if available) and fetch live data when month/year/group changes
   useEffect(() => {
-    refresh();
     localStorage.setItem("filter_month", month.toString());
     localStorage.setItem("filter_year", year.toString());
-  }, [refresh, month, year]);
+
+    const cacheKey = buildCacheKey(month, year, groupId);
+    cacheKeyRef.current = cacheKey;
+    const cached = readCache(cacheKey);
+    if (cached) {
+      setTransactions(cached.transactions);
+      setSummary(cached.summary);
+      setPrevMonthTransactions(cached.prevMonthTransactions);
+      prevMonthRef.current = cached.prevMonthTransactions;
+    } else {
+      setTransactions([]);
+      setSummary(defaultSummary);
+      setPrevMonthTransactions([]);
+      prevMonthRef.current = [];
+    }
+
+    void fetchForPeriod(month, year, groupId, Boolean(cached));
+  }, [fetchForPeriod, month, year, groupId]);
 
   /**
    * Create a transaction with optimistic UI update.
@@ -186,7 +327,9 @@ export function useTransactions(): UseTransactionsReturn {
         setTransactions((prev) => {
           // Insert at the front to match server sort order (date DESC, created_at DESC)
           const next = [created, ...prev];
-          setSummary(computeSummary(next));
+          const nextSummary = computeSummary(next);
+          setSummary(nextSummary);
+          writeCache(cacheKeyRef.current, next, nextSummary, prevMonthRef.current);
           return next;
         });
         if (created.type === "EXPENSE" && created.status === "PAID" && created.creditPostingStatus === "MANUAL_REQUIRED") {
@@ -224,7 +367,9 @@ export function useTransactions(): UseTransactionsReturn {
         const updated = await api.updateTransaction(id, req);
         setTransactions((prev) => {
           const next = prev.map((t) => (t.id === id ? updated : t));
-          setSummary(computeSummary(next));
+          const nextSummary = computeSummary(next);
+          setSummary(nextSummary);
+          writeCache(cacheKeyRef.current, next, nextSummary, prevMonthRef.current);
           return next;
         });
         if (updated.type === "EXPENSE" && updated.status === "PAID" && updated.creditPostingStatus === "MANUAL_REQUIRED") {
@@ -249,7 +394,9 @@ export function useTransactions(): UseTransactionsReturn {
         await api.deleteTransaction(id);
         setTransactions((prev) => {
           const next = prev.filter((t) => t.id !== id);
-          setSummary(computeSummary(next));
+          const nextSummary = computeSummary(next);
+          setSummary(nextSummary);
+          writeCache(cacheKeyRef.current, next, nextSummary, prevMonthRef.current);
           return next;
         });
       } catch (err) {
@@ -271,7 +418,9 @@ export function useTransactions(): UseTransactionsReturn {
         const idSet = new Set(ids);
         setTransactions((prev) => {
           const next = prev.filter((t) => !idSet.has(t.id));
-          setSummary(computeSummary(next));
+          const nextSummary = computeSummary(next);
+          setSummary(nextSummary);
+          writeCache(cacheKeyRef.current, next, nextSummary, prevMonthRef.current);
           return next;
         });
       } catch (err) {
@@ -286,6 +435,7 @@ export function useTransactions(): UseTransactionsReturn {
     transactions,
     summary,
     loading,
+    isRefreshingFromCache,
     error,
     month,
     year,
