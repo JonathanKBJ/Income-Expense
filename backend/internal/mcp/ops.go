@@ -84,6 +84,26 @@ func daysInMonth(year, month int) int {
 	return time.Date(year, time.Month(month+1), 0, 0, 0, 0, 0, time.UTC).Day()
 }
 
+func shiftDateByMonths(dateStr string, monthDiff, fallbackYear, fallbackMonth int) string {
+	parsed, err := time.Parse("2006-01-02", dateStr)
+	if err != nil {
+		return fmt.Sprintf("%04d-%02d-01", fallbackYear, fallbackMonth)
+	}
+	totalMonths := parsed.Year()*12 + (int(parsed.Month()) - 1) + monthDiff
+	newYear := totalMonths / 12
+	rem := totalMonths % 12
+	if rem < 0 {
+		rem += 12
+		newYear--
+	}
+	newMonth := rem + 1
+	day := parsed.Day()
+	if maxDay := daysInMonth(newYear, newMonth); day > maxDay {
+		day = maxDay
+	}
+	return fmt.Sprintf("%04d-%02d-%02d", newYear, newMonth, day)
+}
+
 // CloneMonth copies transactions from source month/year to target month/year with duplicate detection
 // and optional credit/loan due synchronization.
 func (s *OpsService) CloneMonth(ctx context.Context, actor *models.ActorContext, req models.CloneMonthRequest) (*models.CloneMonthResult, error) {
@@ -164,7 +184,7 @@ func (s *OpsService) CloneMonth(ctx context.Context, actor *models.ActorContext,
 
 	sourceCycle := fmt.Sprintf("%04d-%02d", req.SourceYear, req.SourceMonth)
 	targetCycle := fmt.Sprintf("%04d-%02d", req.TargetYear, req.TargetMonth)
-	maxDay := daysInMonth(req.TargetYear, req.TargetMonth)
+	monthDiff := (req.TargetYear-req.SourceYear)*12 + (req.TargetMonth - req.SourceMonth)
 
 	result := &models.CloneMonthResult{
 		DryRun:        req.DryRun,
@@ -195,14 +215,7 @@ func (s *OpsService) CloneMonth(ctx context.Context, actor *models.ActorContext,
 			continue
 		}
 
-		day := 1
-		if parsed, pErr := time.Parse("2006-01-02", tx.Date); pErr == nil {
-			day = parsed.Day()
-		}
-		if day > maxDay {
-			day = maxDay
-		}
-		targetDate := fmt.Sprintf("%04d-%02d-%02d", req.TargetYear, req.TargetMonth, day)
+		targetDate := shiftDateByMonths(tx.Date, monthDiff, req.TargetYear, req.TargetMonth)
 
 		amount := tx.Amount
 		var syncedAmt *float64

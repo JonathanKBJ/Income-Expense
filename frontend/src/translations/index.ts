@@ -108,6 +108,15 @@ export interface TranslationKeys {
     duplicateTooltip: string;
     duplicate: string;
     newItem: string;
+    filterAll: string;
+    filterNew: string;
+    filterDuplicate: string;
+    selectAll: string;
+    selectedCount: (selected: number, total: number) => string;
+    excludeDuplicates: string;
+    emptyMonth: string;
+    emptyFilter: string;
+    dateColumn: string;
     copyItems: (count: number) => string;
   };
   categoriesPage: {
@@ -557,6 +566,15 @@ export const translations: Record<Language, TranslationKeys> = {
       duplicateTooltip: "Match found in destination month",
       duplicate: "Duplicate",
       newItem: "New",
+      filterAll: "All",
+      filterNew: "New",
+      filterDuplicate: "Duplicate",
+      selectAll: "Select all",
+      selectedCount: (selected, total) => `${selected}/${total} selected`,
+      excludeDuplicates: "Exclude duplicates",
+      emptyMonth: "No transactions found in the selected source month.",
+      emptyFilter: "No transactions match this filter.",
+      dateColumn: "Target Date",
       copyItems: (count) => `Copy ${count} Item(s)`,
     },
     categoriesPage: {
@@ -1007,6 +1025,15 @@ export const translations: Record<Language, TranslationKeys> = {
       duplicateTooltip: "พบรายการที่ตรงกันในเดือนปลายทาง",
       duplicate: "ซ้ำ",
       newItem: "ใหม่",
+      filterAll: "ทั้งหมด",
+      filterNew: "ใหม่",
+      filterDuplicate: "ซ้ำ",
+      selectAll: "เลือกทั้งหมด",
+      selectedCount: (selected, total) => `เลือก ${selected}/${total}`,
+      excludeDuplicates: "ไม่เลือกรายการซ้ำ",
+      emptyMonth: "ไม่พบรายการในเดือนต้นทางที่เลือก",
+      emptyFilter: "ไม่มีรายการที่ตรงกับตัวกรองนี้",
+      dateColumn: "วันที่ปลายทาง",
       copyItems: (count) => `คัดลอก ${count} รายการ`,
     },
     categoriesPage: {

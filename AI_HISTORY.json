@@ -1142,4 +1142,20 @@
         "logic_changed": "Updated Dashboard.tsx categoryData aggregation to use t.paidAmount ?? t.amount for EXPENSE rows with status PAID, and updated TransactionRepository.GetAnnualSummary to use paid_amount (when valid) for PAID EXPENSE rows in TotalExpense, MonthlyData, and CategoryData. Added TestSummariesUsePaidAmountForPaidExpenses asserting agreement across GetByMonthYear, GetWalletSummary, and GetAnnualSummary.",
         "ai_warning": "PAID expenses can legitimately have paid_amount != amount (e.g., bill paid in full while billed/split amount differs, or paid via Telegram). Any expense aggregation across Dashboard, Annual, or Wallet views must use paid_amount for PAID expenses and amount for PENDING expenses. No database rows were modified."
     }
+    ,
+    {
+        "date": "2026-12-29",
+        "task": "Preserve billing-cycle date offset when copying/cloning transactions across months",
+        "files_touched": ["frontend/src/components/CopyTransactionsModal.tsx", "backend/internal/mcp/ops.go", "backend/internal/mcp/clone_month_date_test.go", "AI_HISTORY.json"],
+        "logic_changed": "Updated CopyTransactionsModal.tsx handleCopy to compute monthDiff between sourceDate and destDate and shift each transaction date via dayjs(t.date).add(monthDiff, 'month') (falling back to destDate.date(1) if invalid) instead of destDate.date(dayjs(t.date).date()), fixing both prior-month cutoff dates (e.g. 2026-11-25 in cycle 2026-12 -> 2026-12-25 in cycle 2027-01) and month-end overflow (e.g. Jan 30 -> Feb 28). Added shiftDateByMonths in backend/internal/mcp/ops.go using manual year/month arithmetic + daysInMonth clamping (avoiding Go time.AddDate overflow) and wired CloneMonth to use it. Added unit and integration regression tests in clone_month_date_test.go.",
+        "ai_warning": "Do not replace shiftDateByMonths with Go time.AddDate or revert frontend copy logic to destDate.date(day), as both break cycle-cutoff dates and overflow month-end days. billingCycle on copied rows still targets the destination cycle (destCycle/targetCycle)."
+    }
+    ,
+    {
+        "date": "2026-12-29",
+        "task": "Redesign CopyTransactionsModal for mobile single-scroll usability and remove pagination",
+        "files_touched": ["frontend/src/components/CopyTransactionsModal.tsx", "frontend/src/App.css", "frontend/src/translations/index.ts", "AI_HISTORY.json"],
+        "logic_changed": "Removed pagination from CopyTransactionsModal on both mobile and desktop. Added responsive mobile checklist (<=768px) with full-row tap selection, visible shifted targetDate and Duplicate/New status without horizontal scrolling, single modal-body scroll surface, sticky header toolbar with All/New/Duplicate filter pills, master select-visible checkbox, one-tap Exclude duplicates button, compact side-by-side month pickers + reload icon button, desktop-only info alert, safe-area footer, and preserveSelectedRowKeys on desktop Table so filtering never drops hidden selections. Added stale-request guard via requestIdRef and open-sync for source/dest month and activeGroupId. Extended TH/EN copy translations.",
+        "ai_warning": "Keep preserveSelectedRowKeys: true on the desktop Ant Table rowSelection when filtering by status so hidden selections persist. Mobile rows use role='checkbox' divs with pointer-events: none inner Ant Checkbox to avoid nested <label> double-toggle bugs."
+    }
 ]
