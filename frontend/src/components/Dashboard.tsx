@@ -68,7 +68,12 @@ export default function Dashboard({ summary, transactions, month, year }: Dashbo
           amount: 0,
         };
       }
-      categories[key].amount += t.amount;
+      const amount = t.amount;
+      const effectiveAmount =
+        t.type === "EXPENSE" && t.status === "PAID"
+          ? (t.paidAmount ?? amount)
+          : amount;
+      categories[key].amount += effectiveAmount;
     });
 
     return Object.values(categories);

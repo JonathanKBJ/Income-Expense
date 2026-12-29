@@ -623,19 +623,16 @@ func (r *TransactionRepository) GetAnnualSummary(ctx context.Context, year int, 
 		}
 		tType := models.TransactionType(txType)
 
-		// calculate active amount for expenses (pending + paid)
+		effectiveAmount := amount
 		if tType == models.TypeExpense {
-			// For expenses, we just use the full amount for trend and category summaries.
-			// Alternatively if we only count paidAmount:
-			// activeAmount = 0
-			// if paidAmount.Valid { activeAmount += paidAmount.Float64 }
-			// But usually budget tracks the total expense amount.
-			// So we use amount directly.
-			summary.TotalExpense += amount
-			monthlyMap[tMonth].Expense += amount
+			if status.Valid && models.ExpenseStatus(status.String) == models.StatusPaid && paidAmount.Valid {
+				effectiveAmount = paidAmount.Float64
+			}
+			summary.TotalExpense += effectiveAmount
+			monthlyMap[tMonth].Expense += effectiveAmount
 		} else {
-			summary.TotalIncome += amount
-			monthlyMap[tMonth].Income += amount
+			summary.TotalIncome += effectiveAmount
+			monthlyMap[tMonth].Income += effectiveAmount
 		}
 
 		// Category aggregation
@@ -647,7 +644,7 @@ func (r *TransactionRepository) GetAnnualSummary(ctx context.Context, year int, 
 				Amount:   0,
 			}
 		}
-		categoryMap[catKey].Amount += amount
+		categoryMap[catKey].Amount += effectiveAmount
 	}
 
 	if err := rows.Err(); err != nil {

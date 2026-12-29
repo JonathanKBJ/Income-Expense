@@ -1134,4 +1134,12 @@
         "logic_changed": "User confirmed Cash plus uob 767 was included in the 19749.15 payoff paid 2026-11-02. After a fresh full UOB account/plan/ledger/bill backup and exact identity/snapshot checks, atomically changed only Dashboard transaction 93e48c5e-85a3-42f7-8a3a-948c0e1bd39f from PENDING/paid_amount 0 to PAID/paid_amount 767, attaching the existing payoff payment's receipt. Preserved scheduled date 2026-11-10, amount, description, account link and other fields. Post-write comparison confirmed all six credit ledger entries, account balance 0, and the closed 33/48 plan were unchanged; no credit payment was inserted or replayed.",
         "ai_warning": "This supersedes the previous note that the 767 bill remained pending. It is included in existing credit payment 97a3fd4b-d7ba-4923-85ed-3cae2bb54bf5, not another transfer. Do not mark it paid again through the normal Dashboard payment flow because that can duplicate the credit repayment. Backups: Downloads/uob-before-included-bill-20261102T120105Z.json and uob-after-included-bill-20261102T120121Z.json. Scheduled bill date remains Nov10; actual bank payment was Nov2 as shown by the shared receipt."
     }
+    ,
+    {
+        "date": "2026-12-25",
+        "task": "Use paidAmount for PAID expenses in Dashboard category donut and Annual summary",
+        "files_touched": ["frontend/src/components/Dashboard.tsx", "backend/internal/repository/transaction.go", "backend/internal/repository/transaction_summary_test.go", "AI_HISTORY.json"],
+        "logic_changed": "Updated Dashboard.tsx categoryData aggregation to use t.paidAmount ?? t.amount for EXPENSE rows with status PAID, and updated TransactionRepository.GetAnnualSummary to use paid_amount (when valid) for PAID EXPENSE rows in TotalExpense, MonthlyData, and CategoryData. Added TestSummariesUsePaidAmountForPaidExpenses asserting agreement across GetByMonthYear, GetWalletSummary, and GetAnnualSummary.",
+        "ai_warning": "PAID expenses can legitimately have paid_amount != amount (e.g., bill paid in full while billed/split amount differs, or paid via Telegram). Any expense aggregation across Dashboard, Annual, or Wallet views must use paid_amount for PAID expenses and amount for PENDING expenses. No database rows were modified."
+    }
 ]
